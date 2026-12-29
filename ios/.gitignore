@@ -1,0 +1,6 @@
+# Tabi.xcodeproj is committed (Xcode Cloud needs it); only the per-user parts are ignored.
+xcuserdata/
+*.xcuserstate
+build/
+DerivedData/
+Local.xcconfig

@@ -1,0 +1,5 @@
+// The chat server the app talks to. Not in the repo: Local.xcconfig (ignored by git) sets it, for example
+//   TABI_SERVER = https:/$()/chat.example.com
+// ($() stops "//" starting a comment). Xcode Cloud writes Local.xcconfig in ci_scripts/ci_post_clone.sh.
+TABI_SERVER =
+#include? "Local.xcconfig"

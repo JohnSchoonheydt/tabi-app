@@ -1,0 +1,15 @@
+# SearXNG for the travel chat (tabi). Meant for a private address only: set SEARX_BIND in .env to it.
+# Install: copy this directory to the search machine, put SEARXNG_SECRET=<random> and SEARX_BIND=<address> in .env,
+# `docker compose up -d`. Without SEARX_BIND it listens on localhost only.
+services:
+  searxng:
+    image: searxng/searxng:latest
+    container_name: searxng
+    restart: unless-stopped
+    ports:
+      - "${SEARX_BIND:-127.0.0.1}:8888:8080"
+    environment:
+      - SEARXNG_SECRET=${SEARXNG_SECRET}
+    volumes:
+      - ./settings.yml:/etc/searxng/settings.yml:ro
+    mem_limit: 1g

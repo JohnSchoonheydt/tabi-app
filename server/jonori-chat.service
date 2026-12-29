@@ -1,0 +1,58 @@
+# Private travel chat (tabi). Install: sudo cp to /etc/systemd/system/, add a drop-in (below), systemctl enable --now jonori-chat
+# The drop-in, /etc/systemd/system/jonori-chat.service.d/local.conf, holds what is particular to the machine:
+#   [Service]
+#   EnvironmentFile=/path/to/chat.env
+#   IPAddressAllow=<the model machine's address>
+[Unit]
+Description=Jonori private travel chat
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Its own throwaway user, not the machine's login user, which may hold other secrets. systemd (as root) reads the
+# drop-in's EnvironmentFile before it drops to this user, so the app never needs /home.
+DynamicUser=yes
+WorkingDirectory=/srv/chat
+ExecStart=/usr/bin/python3 /srv/chat/server.py
+Restart=always
+RestartSec=3
+MemoryMax=300M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+# Of /srv it sees only its own files (not other sites or repos there).
+TemporaryFileSystem=/srv:ro
+BindReadOnlyPaths=/srv/chat
+InaccessiblePaths=-/etc/cloudflared -/root
+PrivateTmp=true
+# The one place it may write: chats saved under a name (/var/lib/jonori-chat; the app gets the path in STATE_DIRECTORY).
+StateDirectory=jonori-chat
+StateDirectoryMode=0700
+# Network: the public internet, this machine (nginx in front, the DNS stub) and the model machine (the drop-in's
+# IPAddressAllow; an allow wins over this deny). Nothing else private: not the rest of the private network, the VPC
+# or the instance metadata address. The page reader refuses those itself (server.py, "open a web page"); this is the
+# same rule once more, in the kernel.
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10 fc00::/7 fe80::/10
+# Sandbox: the app only needs to read its files, write saved chats and make network connections.
+CapabilityBoundingSet=
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

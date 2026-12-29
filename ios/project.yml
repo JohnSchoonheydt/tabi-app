@@ -1,0 +1,50 @@
+# Tabi: native iOS client for the private travel chat. Not for App Store release.
+# The server it talks to is TABI_SERVER, set in Local.xcconfig (not in the repo; see Tabi.xcconfig).
+# Edit this file, never the project: run `xcodegen` afterwards and commit Tabi.xcodeproj with it
+# (Xcode Cloud builds the committed project; it does not run xcodegen).
+name: Tabi
+options:
+  bundleIdPrefix: JoNori
+  deploymentTarget:
+    iOS: "18.0"
+settings:
+  base:
+    DEVELOPMENT_TEAM: 3K5B66R38Z
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.5"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Tabi:
+    type: application
+    platform: iOS
+    sources: [Tabi]
+    configFiles:
+      Debug: Tabi.xcconfig
+      Release: Tabi.xcconfig
+    info:
+      path: Tabi/Info.plist
+      properties:
+        CFBundleDisplayName: Tabi
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        TabiServer: "$(TABI_SERVER)"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSLocationWhenInUseUsageDescription: "Tabi uses your location to answer questions like “what’s near me”. / 「近くに何がある？」などの質問に答えるために現在地を使います。"
+        NSCameraUsageDescription: "Tabi uses the camera to photograph signs and menus you want translated. / 翻訳したい看板やメニューを撮影するためにカメラを使います。"
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: JoNori.Tabi
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+# A shared scheme: Xcode Cloud can only build schemes that are in the repo.
+schemes:
+  Tabi:
+    build: { targets: { Tabi: all } }
+    run: { config: Debug }
+    archive: { config: Release }
