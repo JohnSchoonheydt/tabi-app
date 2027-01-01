@@ -4,7 +4,8 @@
 Standard library only; the clip itself is made by make_clip.py in a process of its own, with the Python environment of
 the video model (LTX-2), so that all GPU memory is free again when it ends. Tabi's server is the only client.
 
-  POST   /clips  {"prompt", "shape": "wide" | "tall", "image": base64 JPEG/PNG, optional}  -> {"id"}
+  POST   /clips  {"prompt", "shape": "wide" | "tall", "image": base64 JPEG/PNG, "words": text; both optional}
+                            -> {"id"}   words appear in the scene, or else on top of it
   GET    /clips/<id>        -> {"state": "waiting" | "making" | "done" | "failed", "elapsed", "reason"}
   GET    /clips/<id>.mp4    the finished clip
   DELETE /clips/<id>        stops it, or deletes it
@@ -17,9 +18,10 @@ a clip waits for a quiet moment, holds the GPU, unloads Ollama's models, and let
 only unloads the models.
 
 A photo is deleted when its clip is done or has failed, a clip after a day. Prompts are never logged.
-Env (see video.env.example): VIDEO_KEY, VIDEO_BIND, VIDEO_PORT, VIDEO_DIR, VIDEO_PYTHON, VIDEO_MODELS, OLLAMA_URL, GPU_URL.
+Env (see video.env.example): VIDEO_KEY, VIDEO_BIND, VIDEO_PORT, VIDEO_DIR, VIDEO_PYTHON, VIDEO_MODELS, VIDEO_FONT, VIDEO_STILLS,
+VIDEO_STILLS_PYTHON, VIDEO_READER, OLLAMA_URL, GPU_URL.
 """
-import base64, hmac, json, os, re, secrets, signal, subprocess, sys, threading, time, urllib.error, urllib.request
+import base64, hmac, json, os, re, secrets, signal, subprocess, sys, threading, time, unicodedata, urllib.error, urllib.request
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -29,15 +31,21 @@ DIR = os.environ.get("VIDEO_DIR") or os.environ.get("STATE_DIRECTORY", "").split
 OLLAMA = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 GPU = os.environ.get("GPU_URL", "").rstrip("/")
 MAKER = [os.environ.get("VIDEO_PYTHON", sys.executable), os.path.join(HERE, "make_clip.py")]
+# For words in the scene itself (on a sign, in the snow): an image model that can spell makes the first picture, and READER, a
+# model of Ollama's that can see, checks it. Without them the words are drawn on top of the clip.
+STILLS = [os.environ.get("VIDEO_STILLS_PYTHON", ""), os.path.join(HERE, "make_still.py")] if os.environ.get("VIDEO_STILLS") else None
+READER = os.environ.get("VIDEO_READER", "")
 
 MAX_WAITING = 3             # clips in line behind the one being made
 BODY_MAX = 5_000_000        # a request, photo included
 PROMPT_MAX = 2000
+WORDS_MAX = 60
 KEEP = 24 * 3600            # seconds a clip stays
 QUIET = 15                  # seconds without a model request before a clip starts
 PATIENCE = 30               # after this long it no longer waits for quiet: new requests wait, the running one finishes
 DRAIN = 60                  # seconds the running one gets for that
 GIVE_UP = 900               # a clip that got no GPU for this long has failed
+STILLS_LIMIT = 150          # of them for pictures with words; after that the words are drawn on top
 LIMIT = 300                 # seconds from holding the GPU to the end: a held request must be answered within 10 minutes
 LEASE, RENEW = 60, 15
 POLL = 1.0
@@ -56,6 +64,7 @@ class Clip:
         self.state, self.reason, self.cancel = "waiting", "", False
         self.created = self.since = time.time()
         self.kind = "photo" if photo else "text"
+        self.words = ""
 
     def enter(self, state, reason=""):
         self.state, self.reason, self.since = state, reason, time.time()
@@ -207,13 +216,13 @@ def unload_models():
 
 
 # ---------- a clip ----------
-def make(clip, hold, deadline):
-    part, errors = os.path.join(DIR, clip.id + ".part.mp4"), os.path.join(DIR, clip.id + ".err")
-    job = {"prompt": clip.prompt, "shape": clip.shape, "photo": clip.photo, "out": part, "seed": secrets.randbelow(2 ** 31)}
+def run(command, job, clip, hold, deadline):
+    """Run one of the two makers. Its output, a list of files, must be there in the end."""
+    errors = os.path.join(DIR, clip.id + ".err")
     try:
         with open(errors, "wb") as err:
             # The prompt goes in on standard input: an argument could be read by anyone with a process list.
-            p = subprocess.Popen(MAKER, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err, start_new_session=True)
+            p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err, start_new_session=True)
         why = ""
         try:
             try:
@@ -230,15 +239,86 @@ def make(clip, hold, deadline):
             p.wait()
         if why:
             raise Stopped(why)
-        if p.returncode or not os.path.exists(part):
+        if p.returncode or not all(map(os.path.exists, job.get("outs") or [job["out"]])):
             # Which error it was, never its text, which can quote the prompt.
             with open(errors, encoding="utf-8", errors="replace") as f:
                 names = re.findall(r"^(?:\w+\.)*(\w*(?:Error|Exception|Interrupt))\b", f.read()[-20000:], re.M)
-            log("a clip failed: exit %d, %s" % (p.returncode, names[-1] if names else "no error named"))
+            log("%s failed: exit %d, %s" % ("a picture" if "outs" in job else "a clip", p.returncode, names[-1] if names else "no error named"))
             raise Stopped("failed")
+    finally:
+        remove(errors)
+
+
+def letters(text):
+    """What counts when words are compared: letters and digits, without case, spaces and signs."""
+    return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
+
+
+def reads(path, words):
+    """Does the picture say these words, and nothing else? (More than once is fine.)"""
+    with open(path, "rb") as f:
+        picture = base64.b64encode(f.read()).decode()
+    said = letters(call(OLLAMA + "/api/chat", "POST", {
+        "model": READER, "stream": False, "think": False, "options": {"num_ctx": 8192, "temperature": 0, "num_predict": 600},
+        "messages": [{"role": "user", "images": [picture], "content": "Copy the writing in this picture letter by letter, exactly as it "
+                      "is drawn, also where it is misspelt. Answer with the writing only."}]}, timeout=60)["message"]["content"])
+    wanted = letters(words)
+    return bool(said) and said == wanted * (len(said) // len(wanted))
+
+
+# What a request says about the writing in its scene.
+WRITING = re.compile(r"\b(?:words?|letter(?:s|ing)|writing|writ(?:ten|es)|greeting|message|text|signs?|signboard|banner|read(?:s|ing)|spell\w*|says)\b", re.I)
+
+
+def without_writing(prompt):
+    """The request for a clip with its words drawn on top: a sign left in the scene would be scribbled on."""
+    parts = [p for p in re.split(r"(?<=[.,;])\s+", prompt) if not WRITING.search(p)]
+    return " ".join(parts) or prompt
+
+
+def picture_with(clip, hold, deadline):
+    """A first picture that has the words in the scene, spelt right; None when that did not work out."""
+    # Latin letters nearly always come out right, Japanese about two times in three.
+    outs = [os.path.join(DIR, "%s.still%d.png" % (clip.id, i)) for i in range(2 if letters(clip.words).isascii() else 4)]
+    job = {"prompt": clip.prompt, "words": clip.words, "shape": clip.shape, "outs": outs, "seed": secrets.randbelow(2 ** 31)}
+    began = time.monotonic()
+    try:
+        run(STILLS, job, clip, hold, deadline)
+        for i, path in enumerate(outs):
+            if reads(path, clip.words):
+                log("words: picture %d of %d is right, after %.0f s" % (i + 1, len(outs), time.monotonic() - began))
+                photo = os.path.join(DIR, clip.id + ".photo.png")
+                os.replace(path, photo)
+                return photo
+            if clip.cancel:
+                raise Stopped("stopped")
+        log("words: none of %d pictures is right, after %.0f s" % (len(outs), time.monotonic() - began))
+    except Exception as e:
+        if clip.cancel or (hold and hold.lost):
+            raise
+        log("words: no picture (%s)" % type(e).__name__)
+    finally:
+        remove(*outs)
+    return None
+
+
+def make(clip, hold, began):
+    part = os.path.join(DIR, clip.id + ".part.mp4")
+    prompt, words = clip.prompt, clip.words
+    if STILLS and READER and letters(words) and not clip.photo:
+        clip.photo = picture_with(clip, hold, began + STILLS_LIMIT)
+        unload_models()                 # the reader
+        if clip.photo:
+            words = ""
+            prompt += " All writing stays exactly as it is, sharp and still. One continuous shot that goes on, evenly lit from beginning to end."
+        else:
+            prompt = without_writing(prompt)
+    try:
+        run(MAKER, {"prompt": prompt, "shape": clip.shape, "photo": clip.photo, "out": part, "seed": secrets.randbelow(2 ** 31),
+                    "words": words}, clip, hold, began + LIMIT)
         os.replace(part, clip.file)
     finally:
-        remove(part, errors)
+        remove(part)
 
 
 def work(clip):
@@ -250,7 +330,7 @@ def work(clip):
         clip.enter("making")
         count_time("wait", clip, time.time() - clip.created)
         unload_models()
-        make(clip, hold, held + LIMIT)
+        make(clip, hold, held)
         if clip.cancel:
             raise Stopped("stopped")
         log("a clip is done: waited %.0f s, made in %.0f s" % (held - began, time.monotonic() - held))
@@ -269,7 +349,7 @@ def work(clip):
             hold.release()
         if clip.photo:
             remove(clip.photo)
-        clip.prompt = ""
+        clip.prompt = clip.words = ""
         if clip.state == "failed":
             remove(clip.file)
 
@@ -300,7 +380,7 @@ def start_afresh():
             clip = Clip(id_=id_)
             clip.state, clip.created, clip.since = "done", os.path.getmtime(path), os.path.getmtime(path)
             CLIPS[id_] = clip
-        elif re.match(r"^[0-9a-f]{32}\.(part\.mp4|err|photo\.png)$", name):
+        elif re.match(r"^[0-9a-f]{32}\.(part\.mp4|err|photo\.png|still\d\.png)$", name):
             remove(path)
 
 
@@ -386,12 +466,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             data = json.loads(self.rfile.read(n))
             prompt = data["prompt"].strip()[:PROMPT_MAX]
+            words = (data.get("words") or "").strip()
             raw = photo_bytes(data["image"]) if data.get("image") else None
-            if not prompt or data.get("shape", "wide") not in ("wide", "tall") or (data.get("image") and not raw):
+            if not prompt or len(words) > WORDS_MAX or data.get("shape", "wide") not in ("wide", "tall") or (data.get("image") and not raw):
                 raise ValueError
         except (ValueError, KeyError, TypeError, AttributeError):
             return self.send(400, {"error": "bad request"})
         clip = Clip(prompt, data.get("shape", "wide"))
+        clip.words = words
         with LOCK:
             if len(LINE) >= MAX_WAITING:
                 return self.send(429, {"error": "full"})
@@ -418,7 +500,7 @@ class Handler(BaseHTTPRequestHandler):
                 LINE.remove(clip)
         if waiting:
             remove(*[p for p in (clip.photo,) if p])
-            clip.prompt = ""
+            clip.prompt = clip.words = ""
             clip.enter("failed", "stopped")
             count_end(clip, "stopped")
         elif clip.state == "done":

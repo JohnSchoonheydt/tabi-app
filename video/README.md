@@ -8,6 +8,7 @@ server has `VIDEO_URL` and `VIDEO_KEY`.
 |---|---|
 | `video_service.py` | The service: a line of clips, the files, HTTP. Python standard library. Its first lines describe the requests |
 | `make_clip.py` | Makes one clip and exits, in the Python environment of LTX-2, so that all GPU memory is free again after it |
+| `make_still.py` | Makes pictures with words in them for clips that should say something, in its own Python environment |
 | `tabi-video.service` | The systemd unit: a throwaway user, no internet, only the GPU devices, its own folder |
 | `video.env.example` | The settings |
 | `test_video.py` | `python3 -m unittest discover -s video`, with a stand-in for the clip maker |
@@ -27,6 +28,18 @@ goes first. The chat server reads the same `GET /gpu` to tell people what their 
 `GET /metrics` gives Prometheus the number of clips, how they ended, and how long they waited and took. It needs no key
 and holds nothing but numbers; let Prometheus's address in with a second `IPAddressAllow=` in the drop-in.
 
+## Words in a clip
+The video model cannot spell: of 11 clips that should have said something, 9 left words out or misspelt them, and all Japanese was
+wrong (2027-01-01). But it keeps the writing of a picture it brings to life. So for a request with `words`:
+1. `make_still.py` makes two pictures with the words in the scene, four for other scripts than Latin, with Qwen-Image, which can
+   spell. It gets Latin letters right nearly always, Japanese about two times in three.
+2. `VIDEO_READER`, a model of Ollama's that can see, copies out what each picture says. Choose one that does not correct
+   mistakes while it reads: Muse Glimmer 1.5 read あけましで as it stood, Qwen 3.8 read あけまして.
+3. The first picture that is right becomes the clip, as a photo would.
+
+When none is right, for words on a person's own photo, or without `VIDEO_STILLS`, `make_clip.py` draws the words on the finished
+frames instead: large, in the lower part of the picture. In Japanese a space shows where a line may end.
+
 ## Times and sizes
 About 50 seconds for a clip on an RTX 5090: 1280×704, 704×1280, or the size nearest to the photo's own shape with as many
 pixels. A clip is ended after 5 minutes.
@@ -35,7 +48,22 @@ pixels. A clip is ended after 5 minutes.
 1. The model's files, in the layout of `unsloth/LTX-2.5` on Hugging Face (`make_clip.py` names the five it needs, 67 GB).
 2. [LTX-2](https://github.com/Lightricks/LTX-2) with its Python environment, outside any home directory: the unit cannot
    see those. Its Python too (`UV_PYTHON_INSTALL_DIR`).
-3. `video_service.py` and `make_clip.py` to `/opt/tabi-video/`, the unit to `/etc/systemd/system/` with a drop-in as its first
+3. A font for words drawn on top, e.g. `NotoSansCJKjp-Black.otf` of [Noto CJK](https://github.com/notofonts/noto-cjk)
+   (`VIDEO_FONT`). The chat server's `DRAWN` lists what that one has.
+4. For words in the scene: a Python environment with `torch diffusers transformers accelerate peft pillow`, and in `VIDEO_STILLS`
+   [Qwen-Image](https://huggingface.co/Qwen/Qwen-Image) with [Lightning](https://huggingface.co/lightx2v/Qwen-Image-Lightning)'s 8-step
+   weights merged in, so that a picture takes 10 seconds, not 40 (54 GB; both Apache 2.0). Once:
+   ```python
+   import math, torch
+   from diffusers import DiffusionPipeline, FlowMatchEulerDiscreteScheduler
+   p = DiffusionPipeline.from_pretrained("Qwen/Qwen-Image", torch_dtype=torch.bfloat16)
+   p.load_lora_weights("lightx2v/Qwen-Image-Lightning", weight_name="Qwen-Image-Lightning-8steps-V2.0-bf16.safetensors")
+   p.fuse_lora(); p.unload_lora_weights()
+   p.scheduler = FlowMatchEulerDiscreteScheduler.from_config(dict(p.scheduler.config, base_shift=math.log(3),
+       max_shift=math.log(3), shift=1.0, shift_terminal=None, use_dynamic_shifting=True, time_shift_type="exponential"))
+   p.save_pretrained("/opt/models/qwen-image-8steps")
+   ```
+5. `video_service.py`, `make_clip.py` and `make_still.py` to `/opt/tabi-video/`, the unit to `/etc/systemd/system/` with a drop-in as its first
    lines say, the settings from `video.env.example`, then `systemctl enable --now tabi-video`.
 
 ## Privacy and the model's licence

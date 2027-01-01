@@ -212,6 +212,10 @@ VIDEO_TOOL = {"type": "function", "function": {
         "prompt": {"type": "string", "description": "What the clip shows, in English, as one paragraph in the present "
                    "tense: the subject and its one simple movement, the place, the light, the camera (usually still or "
                    "moving slowly) and the sounds. For a photo: only what moves in it and how."},
+        "words": {"type": "string", "description": "Only if words should be readable in the clip: exactly those words, in the "
+                  "user's language, at most 60 characters, e.g. Happy New Year. Then say in prompt where they are written and in "
+                  "what, as part of the scene (carved in a wooden sign, letters of snow on the ground, icing on the cake, "
+                  "glowing in the sky), without repeating the words there."},
         "use_photo": {"type": "boolean", "description": "true: bring the user's newest photo to life"},
         "shape": {"type": "string", "enum": ["wide", "tall"], "description": "Without a photo: wide, or tall for a phone"}}}}}
 
@@ -260,8 +264,10 @@ when the consumption is your estimate and that tolls, ferries and parking are ex
 flight, search those too."""
 VIDEO_NOTE = """
 When the user asks for a video, clip or animation, use the make_video tool: one clip of 5 seconds with sound for each
-answer. Do not offer one they did not ask for. If they want their photo to move, set use_photo. It cannot show readable
-text, maps or exact real places: say so if that is what they need. People in a photo only make small, natural movements.
+answer. Do not offer one they did not ask for. If they want their photo to move, set use_photo. People in a photo only make
+small, natural movements. If they want words in the clip, or a greeting for an occasion, give the words in `words`. For a
+countdown make a festive clip with a greeting. Call the tool first and write about the clip afterwards. Maps and exact real
+places do not come out right: make the nearest thing that does, and say so.
 Do not make a clip that is sexual, or that shows a real person saying or doing something they did not. Afterwards say in
 one or two sentences what the clip will show; it appears below your answer by itself, so write no link to it."""
 LAST_TURN = "(system note) No more searches. Write the full answer to my question now, using the results above."
@@ -467,12 +473,24 @@ def video_call(method, path, body=None, timeout=15):
     return data
 
 
+# What the video service's font can draw (Noto Sans CJK: checked on 2027-01-01).
+DRAWN = re.compile("[ -~¡-¬®-ÿŒœ\u1ea0-\u1ef9ĂăĐđĨĩŨũƠơƯư–—‘’“”…★☆♥♡♪Α-ΡΣ-Ωα-ωА-яЁё\u3001-\u3017\u3041-\u3096\u30a1-\u30fc\u4e00-\u9fa5\uac00-\ud7a3\uff01-\uff5e]*")
+
+
 def start_video(args, photo):
     """(the new clip's id or None, what the model is told)."""
     prompt = str(args.get("prompt") or "").strip()[:1500]
     if not prompt:
         return None, "Empty prompt: describe what the clip shows."
+    words = re.sub("[\U0001f000-\U0001ffff\ufe0f\u200d]", "", str(args.get("words") or ""))      # no emoji
+    words = " ".join(words.split()).strip("\"“”「」 ")
+    if len(words) > 60:
+        return None, "words: at most 60 characters fit. Call make_video again with fewer words, and tell the user."
+    if not DRAWN.fullmatch(words):
+        return None, "words: this script cannot be drawn. Call make_video again with the words in English, and tell the user why."
     body = {"prompt": prompt, "shape": "tall" if args.get("shape") == "tall" else "wide"}
+    if words:
+        body["words"] = words
     if args.get("use_photo"):
         if not photo:
             return None, "There is no photo in this chat. Ask the user to attach it, or make the clip from words."
@@ -490,8 +508,8 @@ def start_video(args, photo):
     except Exception as e:
         log_error("make_video", e)
         return None, "Videos are not available right now (the video service does not answer). Say so."
-    return id_, ("The clip is being made and appears below your answer, usually about a minute after it. Now tell the user in "
-                 "one or two sentences what it will show. Do not call make_video again.")
+    return id_, ("The clip is being made and appears below your answer, usually about %s after it. Now tell the user in "
+                 "one or two sentences what it will show. Do not call make_video again." % ("two minutes" if words else "a minute"))
 
 
 def stop_video(id_):

@@ -55,6 +55,20 @@ class MakeVideo(Patched):
     def events(self, job, type_):
         return [e for e in job.events if e["type"] == type_]
 
+    def test_words_in_the_picture(self):
+        for given, sent in (('"Happy New Year 🎉"', "Happy New Year"), ("「あけまして おめでとう」", "あけまして おめでとう"), ("Joyeux\nNoël", "Joyeux Noël")):
+            self.calls.clear()
+            self.run_with(("", call(prompt="Snow falls.", words=given)), (SAID, []))
+            self.assertEqual(self.calls[0][2], {"prompt": "Snow falls.", "shape": "wide", "words": sent})
+
+    def test_words_that_cannot_be_drawn_are_sent_back(self):
+        for words, why in (("สวัสดีปีใหม่", "English"), ("x" * 61, "60")):
+            self.calls.clear()
+            self.sent.clear()
+            self.run_with(("", call(prompt="Snow.", words=words)), ("", call(prompt="Snow.", words="Hello")), (SAID, []))
+            self.assertIn(why, self.sent[1][0][-1]["content"])
+            self.assertEqual([c[2]["words"] for c in self.calls], ["Hello"])
+
     def test_a_clip_from_words(self):
         job = self.run_with(("", call(prompt="A paper boat drifts.", shape="tall")), (SAID, []))
         self.assertEqual(self.calls, [("POST", "/clips", {"prompt": "A paper boat drifts.", "shape": "tall"})])

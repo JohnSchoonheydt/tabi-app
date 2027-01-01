@@ -164,6 +164,8 @@ Asked for a video, the model calls `make_video`: one 5-second clip for each answ
   the device: the page in IndexedDB, the app in its database. `POST /api/video/stop` ends one. All of it needs the login.
 - Only a client that sends `"video": true` with `/api/chat` is offered clips, so an older app never gets one it cannot show.
 - A saved chat holds only a mark that there was a clip; other devices say "Video on another device".
+- Words in the clip: the model gives them in `words`, at most 60 characters, and the video service puts them in the scene and
+  checks the spelling (`../video/README.md`). Scripts its font lacks (`DRAWN`) go back to the model to be put in English.
 - For a photo the server adds to every request that people keep their face, clothes and pose and nobody speaks. The model is
   told to make nothing sexual and nothing that shows a real person saying or doing what they did not.
 

@@ -1,8 +1,11 @@
 """Makes one clip with LTX-2.5 and exits. Run by video_service.py with the Python environment of LTX-2
 (github.com/Lightricks/LTX-2); the job comes as JSON on standard input:
-{"prompt", "shape": "wide" | "tall", "photo": path or null, "out": path, "seed"}. VIDEO_MODELS is the folder with the model's
-files, laid out as in the repository unsloth/LTX-2.5 on Hugging Face."""
-import json, os, sys
+{"prompt", "shape": "wide" | "tall", "photo": path or null, "out": path, "seed", "words": text or ""}. VIDEO_MODELS is the
+folder with the model's files, laid out as in the repository unsloth/LTX-2.5 on Hugging Face.
+
+The model cannot spell: it leaves words out and misspells them, so `words` are drawn on the finished frames, in the font
+file VIDEO_FONT."""
+import itertools, json, os, re, sys
 
 FRAMES = 121                            # at 24 a second: 5 seconds
 SIZES = {"wide": (1280, 704), "tall": (704, 1280)}
@@ -34,6 +37,85 @@ def fitted(path):
     return path, w, h
 
 
+# ---------- words on the picture ----------
+CJK = "\u3005-\u3007\u3040-\u30ff\u3400-\u9fff"
+
+
+def pieces(words):
+    """What a line may be broken into: what stands between spaces, and in Japanese and Chinese also after 、。！？ and, where
+    a stretch is long, before a new word (kanji after kana) or else anywhere. Each as (text, space before it)."""
+    out = []
+    for word in words.split():
+        parts = [word]
+        for split in ("(?<=[、。！？])(?![、。！？」』）])", "(?<=[\u3040-\u309f])(?=[\u4e00-\u9fff])", "(?<=[%s])(?=[%s])(?![ぁぃぅぇぉっゃゅょァィゥェォッャュョー々])" % (CJK, CJK)):
+            parts = [q for p in parts for q in (re.split(split, p) if len(p) > 10 and re.search("[%s]" % CJK, p) else [p]) if q]
+        out += [(q, bool(out) and i == 0) for i, q in enumerate(parts)]
+    return out
+
+
+def broken(words, n, width):
+    """The words on n lines, as even as can be; None when there are too few pieces. width(text) measures."""
+    parts = pieces(words)
+    if len(parts) < n:
+        return None
+    best = None
+    for cuts in itertools.combinations(range(1, len(parts)), n - 1):
+        ends = (0,) + cuts + (len(parts),)
+        lines = ["".join((" " if space else "") + text for text, space in parts[a:b]).strip() for a, b in zip(ends, ends[1:])]
+        longest = max(map(width, lines))
+        if best is None or longest < best[0]:
+            best = (longest, lines)
+    return best[1]
+
+
+def laid_out(words, w, h, width):
+    """(font size, lines): as large as fits in the lower part of the picture. width(text) is for a font of size 100."""
+    largest, best = round(min(w, h) * .19), None
+    for n in (1, 2, 3):
+        lines = broken(words, n, width)
+        if lines:
+            size = int(min(largest, w * .88 / max(map(width, lines)) * 100, h * .42 / n / 1.15))
+            if best is None or size > best[0] * 1.15:       # another line must be worth it
+                best = (size, lines)
+    return best
+
+
+def drawn(words, w, h):
+    """The words as a picture of the clip's size, clear around them: white, with a dark edge and shadow."""
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+    def font(size):
+        # Basic layout: the other engine fails on characters the font lacks.
+        return ImageFont.truetype(os.environ["VIDEO_FONT"], size, layout_engine=ImageFont.Layout.BASIC)
+    size, lines = laid_out(words, w, h, font(100).getlength)
+    big, layer = font(size), Image.new("RGBA", (w, h), (0, 0, 0, 0))
+
+    def write(color, edge, edge_color):
+        draw = ImageDraw.Draw(layer)
+        for i, line in enumerate(reversed(lines)):
+            draw.text((w / 2, h * .92 - size * (.2 + 1.15 * i)), line, font=big, anchor="ms", fill=color, stroke_width=edge, stroke_fill=edge_color)
+    write((0, 0, 0, 255), max(2, size // 12), (0, 0, 0, 255))
+    layer = layer.filter(ImageFilter.GaussianBlur(size / 11))
+    write((255, 255, 255, 255), max(1, size // 30), (20, 20, 30, 255))
+    return layer
+
+
+def with_words(segments, words):
+    """The model's finished frames (RGB from 0 to 1, as frames x height x width x 3) with the words on them."""
+    import dataclasses
+    import numpy
+    import torch
+    color = alpha = None
+    for segment in segments:
+        video = segment.video
+        if color is None:
+            _, h, w, _ = video.shape
+            layer = torch.from_numpy(numpy.array(drawn(words, w, h))).to(video.device, torch.float32) / 255
+            alpha = layer[..., 3:]
+            color = layer[..., :3] * alpha
+        yield dataclasses.replace(segment, video=(video * (1 - alpha) + color).to(video.dtype))
+
+
 def arguments(job, models):
     w, h = SIZES[job["shape"]]
     photo = []
@@ -52,5 +134,10 @@ def arguments(job, models):
 if __name__ == "__main__":
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import runpy
-    sys.argv = ["distilled"] + arguments(json.load(sys.stdin), os.environ["VIDEO_MODELS"])
+    job = json.load(sys.stdin)
+    if job.get("words"):
+        from ltx_pipelines.utils import media_io
+        encode = media_io.encode_media_segments
+        media_io.encode_media_segments = lambda segments, **more: encode(with_words(segments, job["words"]), **more)
+    sys.argv = ["distilled"] + arguments(job, os.environ["VIDEO_MODELS"])
     runpy.run_module("ltx_pipelines.distilled", run_name="__main__", alter_sys=False)

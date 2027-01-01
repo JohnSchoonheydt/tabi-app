@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import make_clip  # noqa: E402
+import make_still  # noqa: E402
 import video_service as V  # noqa: E402
 
 KEY = "k" * 40
@@ -13,11 +14,15 @@ MAKER = r'''
 import json, os, sys, time
 job = json.load(sys.stdin)
 with open(os.environ["SEEN"], "a") as f:
-    f.write(json.dumps(dict(job, argv=sys.argv, photo_there=bool(job["photo"]) and os.path.exists(job["photo"]), pid=os.getpid())) + "\n")
+    f.write(json.dumps(dict(job, argv=sys.argv, photo_there=bool(job.get("photo")) and os.path.exists(job["photo"]), pid=os.getpid())) + "\n")
 if "crash" in job["prompt"]:
     raise MemoryError("the secret prompt was: " + job["prompt"])
 if "slow" in job["prompt"]:
     time.sleep(30)
+if "outs" in job:
+    for i, out in enumerate(job["outs"]):
+        open(out, "wb").write(b"picture %d" % i)
+    sys.exit()
 open(job["out"], "wb").write(b"mp4 " + job["prompt"].encode())
 '''
 
@@ -51,6 +56,10 @@ class FakeGpu(BaseHTTPRequestHandler):
             s.calls.append("unload")
             s.models.remove(json.loads(body)["model"])
             return self.answer({})
+        if self.path == "/api/chat":
+            s.calls.append("read")
+            s.models[:] = [json.loads(body)["model"]]
+            return self.answer({"message": {"content": s.says.pop(0)}})
         if s.refuse:
             s.held = False
             return self.answer({"detail": "too long"}, 409)
@@ -184,6 +193,59 @@ class Service(unittest.TestCase):
             'tabi_video_make_seconds_count{kind="text"}': 1, 'tabi_video_make_seconds_count{kind="photo"}': 1})
         self.assertTrue(0 < n['tabi_video_make_seconds_sum{kind="text"}'] < 8)
         self.assertNotIn(b"secret", self.ask("GET", "/metrics")[1])
+
+    def test_words_reach_the_maker_and_are_forgotten(self):
+        with self.working():
+            id_ = self.order("a tram", words=" Happy New Year ")
+            self.until(id_, "done")
+            self.until(self.order("a bridge"), "done")
+        with open(os.environ["SEEN"]) as f:
+            self.assertEqual([json.loads(line)["words"] for line in f], ["Happy New Year", ""])
+        self.assertEqual(V.CLIPS[id_].words, "")
+        self.assertNotIn("Happy", " ".join(self.logged))
+        for bad in ("x" * 61, 5):
+            self.assertEqual(self.ask("POST", "/clips", {"prompt": "a", "words": bad})[0], 400)
+
+    def with_stills(self, *says):
+        for k, v in dict(STILLS=V.MAKER, READER="muse").items():
+            self.addCleanup(setattr, V, k, getattr(V, k))
+            setattr(V, k, v)
+        self.gpu.says = list(says)
+
+    def jobs(self):
+        with open(os.environ["SEEN"]) as f:
+            return [json.loads(line) for line in f]
+
+    def test_words_in_the_scene(self):
+        self.with_stills("HAPPY\nYEAR", "Happy New Year!\nHappy  new year")
+        with self.working():
+            self.until(self.order("a tram", words="Happy New Year"), "done")
+        still, clip = self.jobs()
+        self.assertEqual((still["words"], len(still["outs"])), ("Happy New Year", 2))
+        self.assertEqual((clip["words"], clip["photo_there"]), ("", True))
+        self.assertIn("stays exactly as it is", clip["prompt"])
+        self.assertEqual([c for c in self.gpu.calls if c != "renew"], ["hold", "unload", "read", "read", "unload", "release"])
+        self.assertEqual([n for n in os.listdir(self.dir) if not n.endswith(".mp4")], [])
+        self.assertNotIn("Happy", " ".join(self.logged))
+
+    def test_words_go_on_top_when_no_picture_is_right(self):
+        self.with_stills(*["あけましで よめでとう"] * 4)
+        with self.working():
+            self.until(self.order("a tram, the words on a sign, soft snow.", words="あけまして おめでとう"), "done")
+            self.until(self.order("crash", words="Hi"), "failed")       # no picture, and then no clip either
+            self.until(self.order("a tram", words="Hi", image=base64.b64encode(PNG).decode()), "done")
+        still, clip, _, crash, photo = self.jobs()
+        self.assertEqual((len(still["outs"]), clip["words"], clip["photo"], clip["prompt"]), (4, "あけまして おめでとう", None, "a tram, soft snow."))
+        self.assertEqual((crash["words"], photo["words"], photo["photo_there"]), ("Hi", "Hi", True))
+
+    def test_a_picture_can_be_stopped(self):
+        self.with_stills()
+        with self.working():
+            id_ = self.order("slow", words="Hi")
+            self.until(id_, "making")
+            self.ask("DELETE", "/clips/" + id_)
+            self.assertEqual(self.until(id_, "failed")["reason"], "stopped")
+        self.assertEqual(os.listdir(self.dir), [])
 
     def test_every_request_needs_the_key(self):
         id_ = self.order()
@@ -341,6 +403,21 @@ class Sizes(unittest.TestCase):
             self.assertEqual((cw % 64, ch % 64), (0, 0))
             self.assertLessEqual(cw * ch, make_clip.AREA * 1.03)
             self.assertLess(max(cw / ch / (w / h), w / h / (cw / ch)), 1.08, (w, h, cw, ch))
+
+    def test_lines(self):
+        def width(text):
+            return sum(100 if ord(c) > 0x2000 else 60 for c in text)
+        for words, w, h, lines in (("Happy New Year", 1280, 704, ["Happy New Year"]), ("Happy New Year 2027", 704, 1280, ["Happy New", "Year 2027"]),
+                                   ("あけまして おめでとう", 704, 1280, ["あけまして", "おめでとう"]), ("Hi", 704, 1280, ["Hi"]),
+                                   ("明けましておめでとう！今年もよろしくお願いします。", 1280, 704, ["明けましておめでとう！", "今年もよろしくお願いします。"])):
+            size, got = make_clip.laid_out(words, w, h, width)
+            self.assertEqual(got, lines)
+            self.assertLessEqual(max(map(width, got)) * size / 100, w * .9)
+
+    def test_a_picture_is_not_asked_for_camera_and_sounds(self):
+        ask = make_still.asked({"prompt": "Snow falls on a hill, the words glow in the sky, camera moving slowly, soft wind and chimes.", "words": "Hi"})
+        self.assertTrue(ask.startswith('Snow falls on a hill, the words glow in the sky. The writing reads "Hi"'), ask)
+        self.assertTrue(make_still.asked({"prompt": "The camera pans.", "words": "Hi"}).startswith("The camera pans"))
 
     def test_the_prompt_is_one_argument(self):
         args = make_clip.arguments({"prompt": "--help me", "shape": "tall", "photo": None, "out": "/o.mp4", "seed": 1}, "/m")
