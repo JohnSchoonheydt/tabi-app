@@ -21,7 +21,7 @@ failing: a small proxy in front of Ollama that
 - begins or renews a hold at `POST /gpu/hold?lease=<seconds>` and ends it at `DELETE /gpu/hold`. While it is held, model
   requests wait; a hold that is not renewed ends with its lease.
 
-A clip starts after 15 quiet seconds. Under steady use it waits 3 minutes, then lets the answer under way finish and
+A clip starts after 15 quiet seconds. Under steady use it waits 30 seconds, then lets the answer under way finish and
 goes first. The chat server reads the same `GET /gpu` to tell people what their answer is waiting for.
 
 ## Times and sizes
