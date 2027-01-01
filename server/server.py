@@ -21,11 +21,14 @@ No message content is logged. Nothing is stored on disk for a device without a n
 - With SERPAPI_KEY set, the model may also call search_flights: fares and times from Google Flights, by way of
   SerpApi (see "flights" below). With TRANSIT_CONTACT set, search_trains: European train timetables from
   Transitous (see "trains" below), and estimate_drive: road distance and fuel cost of a car trip (see "driving").
+- With VIDEO_URL and VIDEO_KEY set, it may also call make_video: a 5-second clip from words or from the photo, made by
+  the service in ../video. The answer ends without waiting for it: the client asks GET /api/video/<id> how far it is,
+  fetches /api/video/<id>.mp4 and keeps it on the device; POST /api/video/stop ends it.
 Env (see chat.env.example): CHAT_PASSWORD_HASH, CHAT_SECRET, OLLAMA_URL, SEARX_URL, CHAT_BIND, CHAT_PORT, CHAT_STORE,
-SERPAPI_KEY, TRANSIT_CONTACT.
+SERPAPI_KEY, TRANSIT_CONTACT, VIDEO_URL, VIDEO_KEY.
 Make a hash:  python3 server.py hash 'the password'
 """
-import base64, datetime, hashlib, hmac, html.parser, http.client, ipaddress, json, os, re, secrets, socket, ssl, sys
+import base64, contextlib, datetime, hashlib, hmac, html.parser, http.client, ipaddress, json, os, re, secrets, socket, ssl, sys
 import threading, time, traceback, unicodedata, zlib, zoneinfo
 import urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,6 +42,11 @@ SERPAPI_KEY = os.environ.get("SERPAPI_KEY", "")     # flight search; without it 
 # Train search (Transitous). Its terms want a way to contact us in the User-Agent: without one, no train tool.
 TRANSIT_URL = os.environ.get("TRANSIT_URL", "https://api.transitous.org").rstrip("/")
 TRANSIT_CONTACT = os.environ.get("TRANSIT_CONTACT", "")
+VIDEO_URL = os.environ.get("VIDEO_URL", "").rstrip("/")     # the video service; without it and its key, no make_video tool
+VIDEO_KEY = os.environ.get("VIDEO_KEY", "")
+VIDEO_ID = re.compile(r"^[0-9a-f]{32}$")
+VIDEO_MAX = 60_000_000    # bytes of one clip (usually 2 to 6 million)
+BUSY_EVERY = 3            # seconds between looks at what the GPU is doing while an answer waits
 MODELS = {"qwen": "qwen3.8:27b", "gemma": "gemma4:26b-a4b-it-qat"}
 COOKIE = "s"
 COOKIE_DAYS = 90
@@ -194,9 +202,26 @@ DRIVE_TOOL = {"type": "function", "function": {
         "fuel_price_currency": {"type": "string", "description": "Three-letter code of fuel_price, e.g. GBP"}}}}}
 
 
-def offered_tools():
+VIDEO_TOOL = {"type": "function", "function": {
+    "name": "make_video",
+    "description": "Make a 5-second video clip with sound, from a description or from the user's newest photo. It is "
+                   "made after your answer and appears below it. Only when the user asks for a video, clip or animation.",
+    "parameters": {"type": "object", "required": ["prompt"], "properties": {
+        "prompt": {"type": "string", "description": "What the clip shows, in English, as one paragraph in the present "
+                   "tense: the subject and its one simple movement, the place, the light, the camera (usually still or "
+                   "moving slowly) and the sounds. For a photo: only what moves in it and how."},
+        "use_photo": {"type": "boolean", "description": "true: bring the user's newest photo to life"},
+        "shape": {"type": "string", "enum": ["wide", "tall"], "description": "Without a photo: wide, or tall for a phone"}}}}}
+
+
+def video_on():
+    return bool(VIDEO_URL and VIDEO_KEY)
+
+
+def offered_tools(video=False):
     return (TOOLS + ([FLIGHT_TOOL] if SERPAPI_KEY else [])
-            + ([TRAIN_TOOL, DRIVE_TOOL] if TRANSIT_CONTACT else []))
+            + ([TRAIN_TOOL, DRIVE_TOOL] if TRANSIT_CONTACT else [])
+            + ([VIDEO_TOOL] if video else []))
 
 # A turn that ends by saying it will look something up, yet calls no tool: both models do this now and then, and
 # the user is left waiting for an answer that never comes. run_job asks once more (see test_followup.py).
@@ -231,6 +256,12 @@ which car, or petrol or diesel, ask. Answer with the distance
 in miles and km, the consumption in L/100 km and mpg, the fuel and its cost with the price's source and date; say
 when the consumption is your estimate and that tolls, ferries and parking are extra. To compare with the train or a
 flight, search those too."""
+VIDEO_NOTE = """
+When the user asks for a video, clip or animation, use the make_video tool: one clip of 5 seconds with sound for each
+answer. Do not offer one they did not ask for. If they want their photo to move, set use_photo. It cannot show readable
+text, maps or exact real places: say so if that is what they need. People in a photo only make small, natural movements.
+Do not make a clip that is sexual, or that shows a real person saying or doing something they did not. Afterwards say in
+one or two sentences what the clip will show; it appears below your answer by itself, so write no link to it."""
 LAST_TURN = "(system note) No more searches. Write the full answer to my question now, using the results above."
 
 PLACES_SCHEMA = {"type": "object", "required": ["places", "routes"], "properties": {
@@ -379,6 +410,93 @@ def http_json(url, body=None, timeout=20):
                                  headers={"User-Agent": UA, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)
+
+
+def gpu_state():
+    """What the model machine's GPU is doing, {"held", "active", "waiting"}, or None: a plain Ollama does not say. A proxy
+    in front of it can (GET /gpu): held = a video clip is being made, active = model requests being answered."""
+    try:
+        s = http_json(OLLAMA + "/gpu", timeout=2)
+        return {"held": bool(s["held"]), "active": int(s["active"]), "waiting": int(s["waiting"])}
+    except Exception:
+        return None
+
+
+@contextlib.contextmanager
+def tell_busy(job, s):
+    """Around one model request: while other work is ahead of it, say so, as a status with `busy`: "video" or "other"."""
+    state = gpu_state()
+    if not state or not (state["held"] or state["active"]):
+        yield
+        return
+    answered = threading.Event()
+
+    def watch(state):
+        told, others = None, 1          # how many active requests mean other work: one before ours is sent, then two
+        while state and not job.cancel and not answered.is_set():
+            busy = "video" if state["held"] else "other" if state["active"] >= others else ""
+            if busy != told:
+                job.emit("status", s=s, **({"busy": busy} if busy else {}))
+                told = busy
+            if not busy or answered.wait(BUSY_EVERY):
+                return
+            state, others = gpu_state(), 2
+    threading.Thread(target=watch, args=(state,), daemon=True).start()
+    try:
+        yield
+    finally:
+        answered.set()
+
+
+def ask_model(job, s, body, timeout):
+    """A model request that is answered in one piece (not streamed)."""
+    with tell_busy(job, s):
+        return http_json(OLLAMA + "/api/chat", body, timeout=timeout)
+
+
+def video_call(method, path, body=None, timeout=15):
+    """One request to the video service: the answer's bytes."""
+    req = urllib.request.Request(VIDEO_URL + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Authorization": "Bearer " + VIDEO_KEY, "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = r.read(VIDEO_MAX + 1)
+    if len(data) > VIDEO_MAX:
+        raise ValueError("too large")
+    return data
+
+
+def start_video(args, photo):
+    """(the new clip's id or None, what the model is told)."""
+    prompt = str(args.get("prompt") or "").strip()[:1500]
+    if not prompt:
+        return None, "Empty prompt: describe what the clip shows."
+    body = {"prompt": prompt, "shape": "tall" if args.get("shape") == "tall" else "wide"}
+    if args.get("use_photo"):
+        if not photo:
+            return None, "There is no photo in this chat. Ask the user to attach it, or make the clip from words."
+        body["image"] = photo
+        body["prompt"] += " Any people keep their face, clothes and pose and make only small, natural movements. Nobody speaks."
+    try:
+        id_ = json.loads(video_call("POST", "/clips", body))["id"]
+        if not VIDEO_ID.match(id_):
+            raise ValueError("id")
+    except urllib.error.HTTPError as e:
+        if e.code == 429:
+            return None, "Too many clips are waiting already. Say that the user can ask again in a few minutes."
+        log_error("make_video", e)
+        return None, "The clip could not be made. Say so."
+    except Exception as e:
+        log_error("make_video", e)
+        return None, "Videos are not available right now (the video service does not answer). Say so."
+    return id_, ("The clip is being made and appears below your answer, usually about a minute after it. Now tell the user in "
+                 "one or two sentences what it will show. Do not call make_video again.")
+
+
+def stop_video(id_):
+    try:
+        video_call("DELETE", "/clips/" + id_)
+    except Exception:
+        pass            # already gone, or the service is down: it ends by itself
 
 
 def web_search(query):
@@ -1383,7 +1501,7 @@ def add_overlay(job, image, lang):
     """Second pass over a new photo: where each piece of text is and what it says, for drawing over the picture."""
     job.emit("status", s="overlay")
     try:
-        d = http_json(OLLAMA + "/api/chat", {
+        d = ask_model(job, "overlay", {
             "model": PHOTO_MODEL, "stream": False, "think": False, "keep_alive": "30m", "format": BLOCKS_SCHEMA,
             "options": {"num_ctx": NUM_CTX, "temperature": 0},
             "messages": [{"role": "user", "images": [image], "content":
@@ -1451,7 +1569,9 @@ def ollama_stream(job, model, messages, tools=None):
     req = urllib.request.Request(OLLAMA + "/api/chat", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     text, calls, stats = "", [], {}
-    with urllib.request.urlopen(req, timeout=900) as r:     # long: the request may queue behind other GPU work
+    with tell_busy(job, "waiting"):      # Ollama's answer begins with its first word
+        reply = urllib.request.urlopen(req, timeout=900)     # long: the request may queue behind other GPU work
+    with reply as r:
         for line in r:
             if job.cancel:
                 break
@@ -1505,10 +1625,12 @@ def log_error(where, e):
           file=sys.stderr, flush=True)
 
 
-def run_job(job, model, history, photo=None, lang="en", use_tools=True, tz=None):
+def run_job(job, model, history, photo=None, lang="en", use_tools=True, tz=None, video=False):
+    clip = None             # the id of the clip this answer started
     try:
         now = user_time(tz)
-        system = SYSTEM.format(today=now.strftime("%A %d %B %Y")) + (FLIGHTS_NOTE if SERPAPI_KEY else "") + (TRAINS_NOTE + DRIVE_NOTE if TRANSIT_CONTACT else "")
+        system = SYSTEM.format(today=now.strftime("%A %d %B %Y")) + (FLIGHTS_NOTE if SERPAPI_KEY else "") + (TRAINS_NOTE + DRIVE_NOTE if TRANSIT_CONTACT else "") + (VIDEO_NOTE if video else "")
+        last_photo = next((h["images"][0] for h in reversed(history) if "images" in h), None)
         history, first = window(history)
         if first:
             system += "\n\nThis chat is long and its start is left out. It began with this message from the user:\n" + first
@@ -1524,6 +1646,7 @@ def run_job(job, model, history, photo=None, lang="en", use_tools=True, tz=None)
         # open_page: the links it may open (grows with each search), the pages already read, the room left for more
         links = [u for h in history if h["role"] == "user" for u in links_in(h["content"])]
         opened, page_room = set(), JOB_PAGE_TOKENS
+        animated = False    # the clip is made from the photo
         nudged = False      # the model was already asked once to do the check it promised
         trains = False      # search_trains was used: Transitous is credited under the answer
         drives = []         # estimate_drive's results: OpenStreetMap, Valhalla and the fuel prices quoted are credited
@@ -1549,7 +1672,7 @@ def run_job(job, model, history, photo=None, lang="en", use_tools=True, tz=None)
         for link in list(dict.fromkeys(links_in(history[-1]["content"], bare=False)))[:3] if use_tools else []:
             messages.append({"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "open_page", "arguments": {"url": link}}}]})
             messages.append({"role": "tool", "tool_name": "open_page", "content": read(link)})
-        tools_now = offered_tools()
+        tools_now = offered_tools(video)
         for round_ in range(MAX_TOOL_ROUNDS + 1):
             tools = tools_now if use_tools and round_ < MAX_TOOL_ROUNDS else None
             text, calls, st = ollama_stream(job, model, messages, tools)
@@ -1596,6 +1719,16 @@ def run_job(job, model, history, photo=None, lang="en", use_tools=True, tz=None)
                     drives.append(estimate_drive(args))
                     messages.append({"role": "tool", "tool_name": "estimate_drive", "content": drives[-1]})
                     continue
+                if fn.get("name") == "make_video" and video:
+                    if clip:
+                        said = "One clip for each answer: the first one is being made."
+                    else:
+                        clip, said = start_video(args, last_photo)
+                        if clip:
+                            job.emit("video", id=clip)
+                            animated = bool(args.get("use_photo"))
+                    messages.append({"role": "tool", "tool_name": "make_video", "content": said})
+                    continue
                 if fn.get("name") == "open_page":
                     messages.append({"role": "tool", "tool_name": "open_page", "content": read(str(args.get("url", ""))[:2000])})
                     continue
@@ -1620,9 +1753,9 @@ def run_job(job, model, history, photo=None, lang="en", use_tools=True, tz=None)
         if not answer.strip() and not job.cancel:
             job.emit("error", m="The model returned nothing. Please send again. / もう一度送信してください。")
         t_answer = time.time() - t0
-        if photo and answer.strip() and not job.cancel:
+        if photo and answer.strip() and not job.cancel and not animated:      # a photo to animate is not one to translate
             add_overlay(job, photo, lang)
-        if answer.strip() and not job.cancel:
+        if answer.strip() and not job.cancel and not (clip and len(answer) < 500):      # a few words about the clip: no places
             add_places(job, model, answer, lang)
         if answer.strip():
             job.emit("stats", model=model, first=round(max(first or 0, 0), 1), answer=round(t_answer, 1),
@@ -1635,6 +1768,8 @@ def run_job(job, model, history, photo=None, lang="en", use_tools=True, tz=None)
         log_error("run_job", e)
         job.emit("error", m="Something went wrong (%s). Try again." % type(e).__name__)
     finally:
+        if clip and job.cancel:
+            stop_video(clip)
         job.finish()
 
 
@@ -1705,7 +1840,7 @@ def add_places(job, model, answer, lang="en"):
     route in Apple Maps when the answer is a plan that visits them in order."""
     job.emit("status", s="places")
     try:
-        d = http_json(OLLAMA + "/api/chat", {
+        d = ask_model(job, "places", {
             "model": model, "stream": False, "think": False, "keep_alive": "30m", "format": PLACES_SCHEMA,
             "options": {"num_ctx": NUM_CTX, "temperature": 0},
             "messages": [{"role": "user", "content":
@@ -1847,6 +1982,8 @@ def clean_message(m):
         out["error"] = str(m["error"])[:500]
     if m.get("photo"):                      # the photo itself stays on the device that sent it
         out["photo"] = True
+    if m.get("video") and m["role"] == "assistant":      # so does the clip
+        out["video"] = True
     if m.get("img"):
         out["img"] = str(m["img"])[:64]
     places = []
@@ -1900,6 +2037,11 @@ def save_chat(name, chat):
     msgs = [c for c in map(clean_message, chat["messages"] if isinstance(chat.get("messages"), list) else []) if c]
     if not msgs:
         return "empty chat"
+    # An app from before videos sends a chat back without their marks: an answer that had one keeps it.
+    marked = {m.get("id") for m in (load_chat(name, cid) or {}).get("messages", []) if m.get("video")}
+    for m in msgs:
+        if m["role"] == "assistant" and m["id"] and m["id"] in marked:
+            m["video"] = True
     try:
         updated = int(chat.get("updated") or 0)
     except (TypeError, ValueError, OverflowError):
@@ -2059,7 +2201,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authed():
             return self.send(401, {"error": "login"})
         if url.path == "/api/me":
-            return self.send(200, {"ok": True, "models": list(MODELS), "saves": bool(STORE)})
+            return self.send(200, {"ok": True, "models": list(MODELS), "saves": bool(STORE), "video": video_on()})
         if url.path == "/api/chats" or url.path.startswith("/api/chats/"):
             name = urllib.parse.parse_qs(url.query).get("name", [""])[0]
             if url.path == "/api/chats":
@@ -2072,6 +2214,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, f.read(), "text/javascript; charset=utf-8")
         if url.path.startswith("/api/job/"):
             return self.job_events(url)
+        if url.path.startswith("/api/video/"):
+            return self.video(url.path[len("/api/video/"):])
         if url.path == "/img":
             return self.image(url)
         self.send(404, {"error": "not found"})
@@ -2136,7 +2280,7 @@ class Handler(BaseHTTPRequestHandler):
             if with_photo:
                 model = PHOTO_MODEL
             job = new_job(sign("owner:" + self.session())[:16])
-            threading.Thread(target=run_job, args=(job, model, history, photo, lang, not plain, tz), daemon=True).start()
+            threading.Thread(target=run_job, args=(job, model, history, photo, lang, not plain, tz, video_on() and data.get("video") is True), daemon=True).start()
             return self.send(200, {"job": job.id})
         if self.path == "/api/chats/save":
             err = save_chat(data.get("name"), data.get("chat"))
@@ -2156,6 +2300,11 @@ class Handler(BaseHTTPRequestHandler):
                 except (KeyError, TypeError, ValueError):
                     j.loc = {"error": "unavailable"}
                 j.loc_evt.set()
+            return self.send(200, {"ok": True})
+        if self.path == "/api/video/stop":
+            id_ = str(data.get("id", ""))
+            if video_on() and VIDEO_ID.match(id_):
+                stop_video(id_)
             return self.send(200, {"ok": True})
         if self.path == "/api/stop":
             j = JOBS.get(str(data.get("job", "")))
@@ -2178,6 +2327,19 @@ class Handler(BaseHTTPRequestHandler):
                 job.cond.wait(timeout=20)
             events, done = job.events[start:], job.done
         self.send(200, {"events": events, "next": start + len(events), "done": done and start + len(events) >= len(job.events)})
+
+    def video(self, what):
+        """How far a clip is, or the clip itself (<id>.mp4), from the video service."""
+        id_, clip = (what[:-4], True) if what.endswith(".mp4") else (what, False)
+        if not video_on() or not VIDEO_ID.match(id_):
+            return self.send(404, {"error": "gone"})
+        try:
+            data = video_call("GET", "/clips/" + what, timeout=60 if clip else 10)
+        except urllib.error.HTTPError as e:
+            return self.send(404, {"error": "gone"}) if e.code == 404 else self.send(502, {"error": "video unavailable"})
+        except Exception:
+            return self.send(502, {"error": "video unavailable"})
+        self.send(200, data, "video/mp4" if clip else "application/json")
 
     def image(self, url):
         q = urllib.parse.parse_qs(url.query)

@@ -31,6 +31,8 @@
 	<string>Tabi uses the camera to photograph signs and menus you want translated. / 翻訳したい看板やメニューを撮影するためにカメラを使います。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Tabi uses your location to answer questions like “what’s near me”. / 「近くに何がある？」などの質問に答えるために現在地を使います。</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Tabi saves a video it made to your photos when you choose Save Video. / 作成した動画を「ビデオを保存」で写真に保存します。</string>
 	<key>TabiServer</key>
 	<string>$(TABI_SERVER)</string>
 	<key>UILaunchScreen</key>

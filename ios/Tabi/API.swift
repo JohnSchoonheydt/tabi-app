@@ -23,6 +23,14 @@ struct ServerEvent: Decodable {
     var load: Double?
     var searches: Int?
     var blocks: [TextBlock]?
+    var busy: String?       // with a status: other work is ahead of this answer ("video" or "other")
+    var id: String?         // of a clip that is being made
+}
+
+/// How far a clip is: "waiting", "making", "done", or "failed" with the reason.
+struct VideoState: Decodable {
+    let state: String
+    var reason: String?
 }
 
 struct JobPage: Decodable {
@@ -50,6 +58,7 @@ struct SavedMessage: Codable {
     var overlay: [TextBlock]?
     var stats: SavedStats?
     var error: String?
+    var video: Bool?        // it has a clip, which stays on the device that asked for it
     var photo: Bool?        // it came with a photo; the photo itself stays on the device that sent it
 }
 
@@ -127,7 +136,7 @@ final class API {
     /// `tz` is the phone's time zone, so "today" is the user's day wherever they are.
     func startChat(model: String, messages: [[String: String]]) async throws -> String {
         let data = try await request("/api/chat", body: ["model": model, "lang": Photo.language,
-                                                         "tz": TimeZone.current.identifier, "messages": messages])
+                                                         "tz": TimeZone.current.identifier, "video": true, "messages": messages])
         guard let id = (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["job"] as? String else {
             throw APIError.http(0)
         }
@@ -152,6 +161,15 @@ final class API {
     }
 
     func stop(job: String) async { _ = try? await request("/api/stop", body: ["job": job]) }
+
+    /// Throws `APIError.gone` when the server no longer has the clip (it keeps one for a day).
+    func video(_ id: String) async throws -> VideoState {
+        try JSONDecoder().decode(VideoState.self, from: try await request("/api/video/\(id)"))
+    }
+
+    func clip(_ id: String) async throws -> Data { try await request("/api/video/\(id).mp4") }
+
+    func stopVideo(_ id: String) async { _ = try? await request("/api/video/stop", body: ["id": id]) }
 
     // Chats saved under a name.
     private func named(_ path: String, _ name: String) -> String {

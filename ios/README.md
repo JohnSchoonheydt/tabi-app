@@ -5,6 +5,8 @@ it is installed on one phone straight from Xcode. Bundle `JoNori.Tabi`, team 3K5
 
 ## What it adds over the web page
 - A list of past chats, stored on the phone (SwiftData). Photos are cached on the phone too.
+- Video clips play in the chat, stay on the phone and can be saved to Photos or shared. A clip that is still being made when
+  the app is closed is picked up at the next start (the server keeps it for a day).
 - With a name set (the person button above the list), the chats are also saved on the server and shared with every
   device that uses the same name, the web page included (`Sync.swift`; rules in `../server/README.md`, "Saved chats").
 - A map of each answer's places (MapKit): numbered pins and her own position.

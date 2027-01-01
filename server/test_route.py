@@ -143,7 +143,7 @@ class AddPlaces(unittest.TestCase):
         self.assertEqual(looked_up, [])
 
     def test_the_places_pass_asks_for_routes_with_the_one_context_size(self):
-        sent, _, _ = self.run_with({"places": [], "routes": []})
+        sent = [b for b in self.run_with({"places": [], "routes": []})[0] if b]      # not the look at the GPU
         self.assertIn("routes", sent[0]["format"]["required"])
         self.assertEqual(sent[0]["options"]["num_ctx"], server.NUM_CTX)
 

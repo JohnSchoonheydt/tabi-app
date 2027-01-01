@@ -1,6 +1,7 @@
 // Chat page. Without a name, history lives only in this browser (localStorage) and the server keeps nothing.
 // With a name (Chats → Name), each chat is also saved on the server under that name, so a phone or computer
-// that uses the same name opens the same chats and can carry on. Photos never leave the device they were added on.
+// that uses the same name opens the same chats and can carry on. Photos never leave the device they were added on, and
+// a video clip stays on the device that asked for it.
 const $ = id => document.getElementById(id);
 const log = $('log'), q = $('q'), go = $('go');
 const uuid = () => crypto.randomUUID ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
@@ -20,6 +21,10 @@ const STATUS = {
   locating: 'Asking for your location… / 現在地を確認中…',
   overlay: 'Translating the picture… / 画像を翻訳中…',
 };
+const BUSY = {      // other work is ahead of this answer
+  video: 'A video is being made. Your answer comes right after it, in about a minute… / 動画を作成中です。終わりしだいお答えします（約1分）…',
+  other: 'The AI is busy with another task. Your answer starts when that is done… / AIは別の作業中です。終わりしだいお答えします…',
+};
 const LANG = (navigator.language || 'en').toLowerCase().startsWith('ja') ? 'ja' : 'en';
 
 // Photos live in IndexedDB on this device (localStorage is too small), under the id of the message they came with.
@@ -27,6 +32,7 @@ const db = new Promise((ok, no) => { const r = indexedDB.open('notes', 1); r.onu
 const idb = (mode, fn) => db.then(d => new Promise((ok, no) => { const r = fn(d.transaction('img', mode).objectStore('img')); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }));
 const urls = {};
 const picURL = id => !id ? Promise.resolve('') : urls[id] || (urls[id] = idb('readonly', s => s.get(id)).then(b => b ? URL.createObjectURL(b) : ''));
+const keep = (id, blob) => { urls[id] = Promise.resolve(URL.createObjectURL(blob)); return idb('readwrite', s => s.put(blob, id)).catch(() => {}); };
 // Where a message's photo is kept (`img`: messages from before chats had ids). '' = no photo.
 const picKey = m => m.img || (m.photo ? m.id : '');
 // The photo an answer is about: the one sent in the message just before it.
@@ -91,6 +97,72 @@ function addOverlay(d, id, blocks) {
   const note = document.createElement('div'); note.className = 'ovnote'; note.textContent = 'Tap the picture for the original / タップで原文';
   const host = d.querySelector('.places'); host.before(w); host.before(note);
 }
+// Video clips: made by the server after the answer. Until a clip is here, `videos` holds the server's id for it under the
+// id of the answer it belongs to ({id, state, why}); then the clip itself is kept in IndexedDB like a photo.
+let videos = JSON.parse(localStorage.getItem('videos') || '{}');
+const saveVideos = () => localStorage.setItem('videos', JSON.stringify(videos));
+const VIDEO = {
+  waiting: 'The video starts as soon as the AI is free… / AIが空きしだい動画を作成します…',
+  making: 'Making the video, about a minute… / 動画を作成中（約1分）…',
+  stopped: 'Video stopped. / 動画を停止しました。',
+  busy: 'The AI was busy for too long to make the video. Please ask again later. / AIが混み合っていて動画を作成できませんでした。',
+  failed: 'The video could not be made. Please ask again. / 動画を作成できませんでした。',
+};
+function addVideo(d, mid) {
+  const w = document.createElement('div'); w.className = 'video'; w.dataset.m = mid;
+  d.querySelector('.places').before(w); drawVideo(w);
+}
+async function drawVideo(w) {
+  const mid = w.dataset.m, turn = w.turn = (w.turn || 0) + 1, url = await picURL(mid).catch(() => ''), v = videos[mid];
+  if (w.turn !== turn) return;      // drawn again meanwhile
+  w.textContent = '';
+  const note = document.createElement('div'); note.className = 'ovnote'; w.append(note);
+  const act = (tag, text, to) => { const a = document.createElement(tag); a.textContent = text; note.append(' · ', a); return Object.assign(a, to); };
+  if (url) {
+    const p = document.createElement('video'); p.controls = p.playsInline = true; p.preload = 'metadata'; p.src = url + '#t=0.01';   // Safari shows the first picture only with a start time
+    w.prepend(p); note.textContent = 'AI video / AI動画';
+    act('a', 'Save / 保存', {href: url, download: 'ai-video.mp4'});
+  } else if (!v) note.textContent = '🎬 Video on another device / 動画は別の端末にあります';
+  else if (v.why) note.textContent = VIDEO[v.why] || VIDEO.failed;
+  else { note.textContent = '🎬 ' + (VIDEO[v.state] || VIDEO.waiting); act('button', 'Stop / 停止', {type: 'button', onclick: () => stopVideo(mid)}); }
+}
+function redraw(mid) {
+  const stick = nearBottom();
+  for (const w of document.querySelectorAll('.video')) if (w.dataset.m === mid) drawVideo(w).then(() => { if (stick) log.scrollTop = log.scrollHeight; });
+}
+const tellStop = id => fetch('/api/video/stop', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id})}).catch(() => {});
+function stopVideo(mid) { const v = videos[mid]; if (!v) return; tellStop(v.id); v.why = 'stopped'; saveVideos(); redraw(mid); }
+// Follow a clip until it is here. Goes on across lost connections, page reloads and while another chat is open.
+const followed = new Set();
+async function followVideo(mid) {
+  if (followed.has(mid)) return;
+  followed.add(mid);
+  for (let v, fails = 0; (v = videos[mid]) && !v.why; await sleep(Math.min(15000, 2000 * (1 + fails)))) {
+    try {
+      const r = await fetch('/api/video/' + v.id);
+      if (r.status === 401) break;
+      if (!r.ok && r.status !== 404) throw 0;
+      const s = r.ok ? await r.json() : {state: 'failed', reason: 'failed'};
+      if (videos[mid] !== v || v.why) break;      // stopped here meanwhile
+      if (s.state === 'done') {
+        const f = await fetch('/api/video/' + v.id + '.mp4'); if (!f.ok) throw 0;
+        const blob = new Blob([await f.arrayBuffer()], {type: 'video/mp4'});
+        if (videos[mid] !== v || v.why) break;
+        await keep(mid, blob); delete videos[mid]; saveVideos(); redraw(mid);
+      } else if (s.state === 'failed') { v.why = s.reason || 'failed'; saveVideos(); redraw(mid); }
+      else if (s.state !== v.state) { v.state = s.state; saveVideos(); redraw(mid); }
+      fails = 0;
+    } catch (e) { fails++; }
+  }
+  followed.delete(mid);
+}
+// The photos and clips of these messages are no longer needed on this device.
+function forget(messages) {
+  for (const m of messages) {
+    if (videos[m.id]) { if (!videos[m.id].why) tellStop(videos[m.id].id); delete videos[m.id]; saveVideos(); }
+    for (const id of [picKey(m), m.video && m.id]) if (id) { delete urls[id]; idb('readwrite', s => s.delete(id)).catch(() => {}); }
+  }
+}
 const esc = s => s.replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
 
 function inline(s) {
@@ -128,6 +200,7 @@ function bubble(msg) {
     d.innerHTML = '<div class="t"></div><div class="places"></div><div class="status"></div><details class="stats" hidden><summary>Details</summary><div></div></details>';
     d.querySelector('.t').innerHTML = md(msg.content || '');
     if (msg.overlay) addOverlay(d, photoFor(msg), msg.overlay);
+    if (msg.video) addVideo(d, msg.id);
     (msg.places || []).forEach(p => addPlace(d, p));
     if (msg.stats) showStats(d, msg.stats);
     if (msg.error) { d.querySelector('.status').textContent = msg.error; d.querySelector('.status').classList.add('err'); }
@@ -189,9 +262,10 @@ async function follow() {
     fails = 0; const stick = nearBottom();
     for (const e of d.events) {
       if (e.type === 'text') { msg.content += e.t; el.querySelector('.t').innerHTML = md(msg.content); st.textContent = ''; }
-      else if (e.type === 'status') st.textContent = e.s === 'searching' || e.s === 'reading' ? STATUS[e.s] + e.q : (STATUS[e.s] || '');
+      else if (e.type === 'status') st.textContent = e.busy ? BUSY[e.busy] || BUSY.other : e.s === 'searching' || e.s === 'reading' ? STATUS[e.s] + e.q : (STATUS[e.s] || '');
       else if (e.type === 'overlay') { msg.overlay = e.blocks; addOverlay(el, photoFor(msg), e.blocks); }
       else if (e.type === 'place') { (msg.places = msg.places || []).push(e); addPlace(el, e); }
+      else if (e.type === 'video') { msg.video = true; videos[msg.id] = {id: e.id}; saveVideos(); addVideo(el, msg.id); followVideo(msg.id); }
       else if (e.type === 'need_location') sendLocation(job.id);
       else if (e.type === 'stats') { msg.stats = e; showStats(el, e); }
       else if (e.type === 'error') { msg.error = e.m; }
@@ -222,7 +296,7 @@ async function api(path, body, ms) {
   return r.json();
 }
 const qn = () => '?name=' + encodeURIComponent(name);
-const wire = m => ({id: m.id, role: m.role, content: m.content, places: m.places, overlay: m.overlay, stats: m.stats, error: m.error, photo: !!picKey(m) && m.role === 'user' || undefined, img: m.img});
+const wire = m => ({id: m.id, role: m.role, content: m.content, places: m.places, overlay: m.overlay, video: m.video, stats: m.stats, error: m.error, photo: !!picKey(m) && m.role === 'user' || undefined, img: m.img});
 // Send the open chat to the server (whole: the newest copy wins).
 async function push() {
   if (!name || !chat.length) return;
@@ -261,7 +335,7 @@ const panel = $('panel');
 async function list() {
   const box = $('list');
   $('hint').textContent = name
-    ? 'Chats are saved under this name. Use the same name on your phone or computer to open them there. Anyone with the password can open any name. Photos stay on the device they were added on. / この名前で保存されます。他の端末でも同じ名前を入力すると続きが開けます（写真は保存されません）。'
+    ? 'Chats are saved under this name. Use the same name on your phone or computer to open them there. Anyone with the password can open any name. Photos and videos stay on the device they were added or made on. / この名前で保存されます。他の端末でも同じ名前を入力すると続きが開けます（写真と動画は保存されません）。'
     : 'Type a name to save your chats and open them on your other devices. Without a name they stay on this device only. / 名前を入力するとチャットが保存され、他の端末でも開けます。';
   box.textContent = '';
   if (!name) return;
@@ -281,7 +355,9 @@ async function list() {
     const x = document.createElement('button'); x.className = 'x'; x.textContent = '×'; x.setAttribute('aria-label', 'Delete / 削除');
     x.onclick = async () => {
       if ((job && c.id === meta.id) || !confirm('Delete this chat on every device? / すべての端末から削除しますか？\n\n' + c.title)) return;
-      await api('/api/chats/delete', {name, id: c.id}).catch(() => {});
+      const gone = c.id === meta.id ? {messages: chat} : await api('/api/chats/' + c.id + qn()).catch(() => null);
+      if (!await api('/api/chats/delete', {name, id: c.id}).catch(() => null)) return list();
+      if (gone && gone.messages) forget(gone.messages);
       if (c.id === meta.id) fresh();
       list();
     };
@@ -298,7 +374,8 @@ $('out').onclick = async () => {
   if (!confirm('Sign out on this browser? / このブラウザからログアウトしますか？' + only)) return;
   try { const r = await fetch('/logout', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}); if (!r.ok && r.status !== 401) throw 0; }
   catch (e) { return alert('Could not sign out. Check the connection and try again. / ログアウトできませんでした。'); }
-  ['chat', 'job', 'meta', 'name', 'model'].forEach(k => localStorage.removeItem(k));
+  Object.values(videos).forEach(v => v.why || tellStop(v.id)); videos = {};
+  ['chat', 'job', 'meta', 'name', 'model', 'videos'].forEach(k => localStorage.removeItem(k));
   try { (await db).close(); indexedDB.deleteDatabase('notes'); } catch (e) {}
   location.reload();
 };
@@ -317,7 +394,7 @@ async function send() {
   await refresh();      // another device may have added to this chat since this page last looked
   if (!chat.length) log.innerHTML = '';
   const mine = {id: uuid(), role: 'user', content: text};
-  if (pic) { mine.photo = true; urls[mine.id] = Promise.resolve(URL.createObjectURL(pic.blob)); await idb('readwrite', s => s.put(pic.blob, mine.id)).catch(() => {}); }
+  if (pic) { mine.photo = true; await keep(mine.id, pic.blob); }
   chat.push(mine); bubble(mine); meta.updated = Date.now();
   // The model gets only the latest photo; earlier ones stay on this device.
   const lastPic = chat.map(m => m.role === 'user' && picKey(m)).filter(Boolean).pop();
@@ -331,7 +408,7 @@ async function send() {
   chat.push({id: uuid(), role: 'assistant', content: ''}); const el = bubble(chat[chat.length - 1]);
   log.scrollTop = log.scrollHeight;
   try {
-    const r = await fetch('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({model: $('model').value, lang: LANG, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, messages})});
+    const r = await fetch('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({model: $('model').value, lang: LANG, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, video: true, messages})});
     if (r.status === 401) { location.reload(); return; }
     if (!r.ok) throw Object.assign(new Error(), {shown: r.status === 400 ? (await r.json()).error : ''});
     job = {id: (await r.json()).job, next: 0}; save(); follow();
@@ -361,9 +438,10 @@ q.onkeydown = e => {
 // Without a name a new chat replaces the old one (and its photos); with a name the old one stays in the list.
 $('new').onclick = () => {
   if (job || (chat.length && !name && !confirm('Start a new chat? / 新しいチャットを始めますか？'))) return;
-  push(); fresh(); if (!name) idb('readwrite', s => s.clear()).catch(() => {});
+  push(); if (!name) { forget(chat); idb('readwrite', s => s.clear()).catch(() => {}); } fresh();
 };
 render();
+Object.keys(videos).forEach(followVideo);
 if (job && chat.length && chat[chat.length - 1].role === 'assistant') follow(); else { job = null; save(); refresh(); }
 // Coming back to this page (or clicking into the message box): pick up what another device added meanwhile.
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });

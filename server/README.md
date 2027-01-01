@@ -156,6 +156,22 @@ first). Photos always go to Qwen, whatever model is selected: it locates text ac
   boxes as 0 to 1000 of the picture's width and height). The page and the app draw the translations over the picture.
 - The server stores no photo, also not for saved chats. The page keeps them in IndexedDB, the app in its own database, both on the device only.
 
+## Videos (since 2027-01-01)
+Asked for a video, the model calls `make_video`: one 5-second clip for each answer, from words or from the newest photo
+(`use_photo`). The clip is made by the service in `../video`; without `VIDEO_URL` and `VIDEO_KEY` there is no such tool.
+- The answer does not wait for the clip. It carries an event `{"type": "video", "id"}`, and the client then asks
+  `GET /api/video/<id>` (`waiting`, `making`, `done`, or `failed` with a `reason`), fetches `/api/video/<id>.mp4` and keeps it on
+  the device: the page in IndexedDB, the app in its database. `POST /api/video/stop` ends one. All of it needs the login.
+- Only a client that sends `"video": true` with `/api/chat` is offered clips, so an older app never gets one it cannot show.
+- A saved chat holds only a mark that there was a clip; other devices say "Video on another device".
+- For a photo the server adds to every request that people keep their face, clothes and pose and nobody speaks. The model is
+  told to make nothing sexual and nothing that shows a real person saying or doing what they did not.
+
+**When the AI is busy.** An answer may have to wait: for a clip, or for another program's request. Ollama does not say so, but a
+proxy in front of it can (`GET /gpu`, see `../video/README.md`). The server looks before each model request and then every 3
+seconds, and a status event carries `"busy": "video"` or `"busy": "other"`; the page and the app show it in words. With a plain
+Ollama nothing is said, as before.
+
 ## Operating it
 - Deploy: copy `server/` to `/srv/chat`, install `jonori-chat.service` with a drop-in that sets `EnvironmentFile=`
   and `IPAddressAllow=` (the model machine), then restart. Our own deploy script lives outside this repo.

@@ -5,8 +5,8 @@ import SwiftUI
 
 /// Keeps this phone's chats and the server's copy under one name the same, so another device that uses the name
 /// (the web page on a computer, another phone) shows the same chats and can carry on. Without a name nothing is
-/// saved on the server. A chat is exchanged whole and the copy changed last wins. Photos are never sent: they stay
-/// on the device that took them. The name is a label, not a login: everyone with the password can open any name.
+/// saved on the server. A chat is exchanged whole and the copy changed last wins. Photos and clips are never sent: they
+/// stay on the device that has them. The name is a label, not a login: everyone with the password can open any name.
 @MainActor
 @Observable
 final class Sync {
@@ -61,6 +61,7 @@ final class Sync {
                 guard alive(c), !busy(c) else { continue }
                 if r.updated > c.stamp {
                     if r.deleted == true {
+                        ChatRunner.shared.dropVideos(of: c)
                         willRemove(c)
                         context.delete(c)
                     } else {
@@ -110,7 +111,7 @@ final class Sync {
                          places: m.places.isEmpty ? nil : m.places, overlay: m.overlay.isEmpty ? nil : m.overlay,
                          stats: m.stats.map { SavedStats(model: $0.model, first: $0.first, answer: $0.answer, total: $0.total,
                                                          tok_out: $0.tokOut, tok_in: $0.tokIn, tps: $0.tps, load: $0.load, searches: $0.searches) },
-                         error: m.error, photo: m.imageData != nil || m.remotePhoto ? true : nil)
+                         error: m.error, video: m.hasVideo ? true : nil, photo: m.imageData != nil || m.remotePhoto ? true : nil)
         }
         try await API.shared.save(SavedChat(id: c.key, title: c.title, updated: c.stamp, model: c.model, messages: messages), name: name)
     }
@@ -139,6 +140,7 @@ final class Sync {
             m.stats = w.stats.map { Stats(model: $0.model ?? "", first: $0.first ?? 0, answer: $0.answer ?? 0, total: $0.total ?? 0,
                                           tokOut: $0.tok_out ?? 0, tokIn: $0.tok_in ?? 0, tps: $0.tps ?? 0, load: $0.load ?? 0,
                                           searches: $0.searches ?? 0) }
+            m.hasVideo = w.video == true || m.videoData != nil || m.videoID != nil
             m.remotePhoto = w.photo == true && m.imageData == nil
         }
         old.values.forEach(context.delete)
@@ -165,11 +167,11 @@ struct SyncSettingsView: View {
                     Text("""
                     With a name, the chats on this phone are also saved on the server. Any device that uses the same \
                     name shows the same chats: this app on another phone, or \(API.shared.base.host ?? "the chat's page") in a browser \
-                    (Chats → Name). Anyone with the password can open any name. Photos stay on this phone. \
+                    (Chats → Name). Anyone with the password can open any name. Photos and videos stay on this phone. \
                     Leave it empty to keep your chats on this phone only.
 
                     名前を入力すると、この端末のチャットがサーバーに保存され、同じ名前を使う他の端末（ブラウザの \
-                    \(API.shared.base.host ?? "チャットのページ") など）でも続きが開けます。写真は保存されません。空欄にすると、チャットはこの端末だけに残ります。
+                    \(API.shared.base.host ?? "チャットのページ") など）でも続きが開けます。写真と動画は保存されません。空欄にすると、チャットはこの端末だけに残ります。
                     """)
                 }
                 if !Sync.shared.name.isEmpty, !Sync.shared.note.isEmpty {

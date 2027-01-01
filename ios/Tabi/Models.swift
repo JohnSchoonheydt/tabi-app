@@ -36,6 +36,10 @@ final class Message {
     @Attribute(.externalStorage) var imageData: Data?   // a photo sent with this message (user messages)
     var remotePhoto: Bool = false                       // sent with a photo from another device: the photo is not here
     var overlayData: Data?                              // where the photo's text is and its translation (answers)
+    var hasVideo: Bool = false                          // the answer comes with a clip, here or on another device
+    var videoID: String?                                // the server's id of the clip, until it is here or has failed
+    var videoState: String?                             // "waiting", "making", or why there is no clip
+    @Attribute(.externalStorage) var videoData: Data?   // the clip (MP4); never sent to another device
     var jobID: String?                  // set while an answer is still coming in
     var jobNext: Int = 0
     var chat: Chat?

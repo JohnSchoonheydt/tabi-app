@@ -18,6 +18,7 @@
 		D1BE90C3C1540BF9CA72F1EE /* PlacesMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 041F28931FD35B1443DD6409 /* PlacesMapView.swift */; };
 		D1CC08F259F233C0F7915C2B /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C7645A7E29AF5B4E7C917FF /* ChatView.swift */; };
 		D29B32188B4F4F89B633484F /* Location.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B44618AC420331E5DD83101 /* Location.swift */; };
+		D3DB4CA2C417B238330DD784 /* Video.swift in Sources */ = {isa = PBXBuildFile; fileRef = 813F33B357AB09C58B4A3F74 /* Video.swift */; };
 		D7A5ED258C8D2C86CD86E9EA /* LoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D82A158B879F4DECCB84F2A8 /* LoginView.swift */; };
 		D7D0B1052D34C0DEFF0AA00C /* Sync.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1A839123131D1E573C51E8 /* Sync.swift */; };
 		EE56A65555E502C9410633FE /* Photo.swift in Sources */ = {isa = PBXBuildFile; fileRef = F854A046833B3971D53D04BF /* Photo.swift */; };
@@ -32,6 +33,7 @@
 		5E4CD9D7EE8A79D4F38A68F6 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		74506DBBD5040EC040BE4F40 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		801D07EF98473F5F23897B16 /* TabiApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabiApp.swift; sourceTree = "<group>"; };
+		813F33B357AB09C58B4A3F74 /* Video.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Video.swift; sourceTree = "<group>"; };
 		9EEC34182FBE645397519566 /* ChatListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatListView.swift; sourceTree = "<group>"; };
 		A30330F51AC5C2C456322C84 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		B732BEDCDEB874F357D9CD1D /* MarkdownText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownText.swift; sourceTree = "<group>"; };
@@ -62,6 +64,7 @@
 				041F28931FD35B1443DD6409 /* PlacesMapView.swift */,
 				CC1A839123131D1E573C51E8 /* Sync.swift */,
 				801D07EF98473F5F23897B16 /* TabiApp.swift */,
+				813F33B357AB09C58B4A3F74 /* Video.swift */,
 			);
 			path = Tabi;
 			sourceTree = "<group>";
@@ -176,6 +179,7 @@
 				D1BE90C3C1540BF9CA72F1EE /* PlacesMapView.swift in Sources */,
 				D7D0B1052D34C0DEFF0AA00C /* Sync.swift in Sources */,
 				193EF5393580521E81C1EDFC /* TabiApp.swift in Sources */,
+				D3DB4CA2C417B238330DD784 /* Video.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -25,6 +25,7 @@ struct ChatListView: View {
                 .onDelete { idx in
                     let gone = idx.map { chats[$0] }
                     Sync.shared.forget(gone)
+                    gone.forEach(ChatRunner.shared.dropVideos)
                     gone.forEach(context.delete)
                     try? context.save()
                     Task { await sync() }
@@ -59,6 +60,9 @@ struct ChatListView: View {
             for chat in chats {
                 for m in chat.messages where m.jobID != nil {
                     Task { await ChatRunner.shared.follow(m, context: context) }
+                }
+                for m in chat.messages where m.videoID != nil {
+                    Task { await ChatRunner.shared.followVideo(m) }
                 }
             }
             #if DEBUG

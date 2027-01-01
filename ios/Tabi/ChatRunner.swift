@@ -12,6 +12,7 @@ final class ChatRunner {
     private(set) var status: [UUID: String] = [:]
     private(set) var running: Set<UUID> = []
     private(set) var starting: Set<UUID> = []      // chats whose new message is on its way to the server
+    private var videos: Set<UUID> = []             // answers whose clip is being followed
     var signedOut = false
 
     static let statusText: [String: String] = [
@@ -21,6 +22,11 @@ final class ChatRunner {
         "places": "Finding photos / 写真を探しています…",
         "locating": "Asking for your location… / 現在地を確認中…",
         "overlay": "Translating the picture… / 画像を翻訳中…",
+    ]
+    /// Other work is ahead of this answer.
+    static let busyText: [String: String] = [
+        "video": "A video is being made. Your answer comes right after it, in about a minute… / 動画を作成中です。終わりしだいお答えします（約1分）…",
+        "other": "The AI is busy with another task. Your answer starts when that is done… / AIは別の作業中です。終わりしだいお答えします…",
     ]
 
     func send(_ text: String, image: Data? = nil, in chat: Chat, context: ModelContext) {
@@ -118,6 +124,65 @@ final class ChatRunner {
         Task { await API.shared.stop(job: job) }
     }
 
+    /// Follows a clip until it is on this phone. Like an answer it survives lost connections and relaunches.
+    func followVideo(_ m: Message) async {
+        guard here(m), m.videoID != nil else { return }
+        let key = m.id
+        guard !videos.contains(key) else { return }
+        videos.insert(key)
+        defer { videos.remove(key) }
+        var fails = 0
+        while here(m), let id = m.videoID {
+            do {
+                let now = try await API.shared.video(id)
+                let clip = now.state == "done" ? try await API.shared.clip(id) : nil
+                guard here(m), m.videoID == id else { return }      // stopped or deleted meanwhile
+                fails = 0
+                if let clip {
+                    m.videoData = clip
+                    m.videoState = nil
+                    m.videoID = nil
+                } else if now.state == "failed" {
+                    m.videoState = now.reason ?? "failed"
+                    m.videoID = nil
+                } else if m.videoState != now.state {
+                    m.videoState = now.state
+                }
+                try? m.modelContext?.save()
+            } catch APIError.gone {
+                guard here(m), m.videoID == id else { return }
+                m.videoState = "failed"
+                m.videoID = nil
+                try? m.modelContext?.save()
+            } catch APIError.unauthorized {
+                signedOut = true
+                return          // followed again after the login
+            } catch {
+                fails += 1
+            }
+            try? await Task.sleep(for: .seconds(min(15, 2 * (1 + fails))))
+        }
+    }
+
+    func stopVideo(_ m: Message) {
+        guard let id = m.videoID else { return }
+        m.videoState = "stopped"
+        m.videoID = nil
+        try? m.modelContext?.save()
+        Task { await API.shared.stopVideo(id) }
+    }
+
+    /// Before a chat is deleted: a clip that is still being made for it is not needed.
+    func dropVideos(of chat: Chat) {
+        for m in chat.messages where m.hasVideo {
+            if let id = m.videoID { Task { await API.shared.stopVideo(id) } }
+            ClipFiles.remove(m.id)
+        }
+    }
+
+    /// A deleted message must not be read: SwiftData ends the app.
+    private func here(_ m: Message) -> Bool { m.modelContext != nil && !m.isDeleted }
+
     private func apply(_ e: ServerEvent, to m: Message, job: String) {
         switch e.type {
         case "text":
@@ -125,6 +190,7 @@ final class ChatRunner {
             status[m.id] = nil
         case "status":
             if e.s == "done" { status[m.id] = nil }
+            else if let busy = e.busy { status[m.id] = Self.busyText[busy] ?? Self.busyText["other"] }
             else if e.s == "searching" || e.s == "reading" { status[m.id] = (Self.statusText[e.s ?? ""] ?? "") + (e.q ?? "") }
             else { status[m.id] = Self.statusText[e.s ?? ""] }
         case "place":
@@ -132,6 +198,12 @@ final class ChatRunner {
             m.places.append(Place(name: name, maps: maps, img: e.img, lat: e.lat, lon: e.lon))
         case "overlay":
             m.overlay = e.blocks ?? []
+        case "video":
+            guard let id = e.id else { return }
+            m.hasVideo = true
+            m.videoID = id
+            m.videoState = "waiting"
+            Task { await followVideo(m) }
         case "stats":
             m.stats = Stats(model: e.model ?? "", first: e.first ?? 0, answer: e.answer ?? 0, total: e.total ?? 0,
                             tokOut: e.tok_out ?? 0, tokIn: e.tok_in ?? 0, tps: e.tps ?? 0, load: e.load ?? 0,

@@ -33,6 +33,7 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSLocationWhenInUseUsageDescription: "Tabi uses your location to answer questions like “what’s near me”. / 「近くに何がある？」などの質問に答えるために現在地を使います。"
         NSCameraUsageDescription: "Tabi uses the camera to photograph signs and menus you want translated. / 翻訳したい看板やメニューを撮影するためにカメラを使います。"
+        NSPhotoLibraryAddUsageDescription: "Tabi saves a video it made to your photos when you choose Save Video. / 作成した動画を「ビデオを保存」で写真に保存します。"
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         ITSAppUsesNonExemptEncryption: false

@@ -6,6 +6,7 @@ struct TabiApp: App {
     init() {
         // Photos are cached on the phone so past chats still show them offline.
         URLCache.shared = URLCache(memoryCapacity: 40_000_000, diskCapacity: 400_000_000)
+        ClipFiles.clear()
     }
 
     var body: some Scene {

@@ -40,6 +40,7 @@ struct MessageView: View {
                         .accessibilityIdentifier("translatedPhoto")
                     Text("Tap the picture to zoom / タップで拡大").font(.caption).foregroundStyle(.secondary)
                 }
+                if message.hasVideo { VideoCard(message: message) }
                 let places = message.places
                 if !places.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
