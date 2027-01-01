@@ -32,13 +32,21 @@ and holds nothing but numbers; let Prometheus's address in with a second `IPAddr
 The video model cannot spell: of 11 clips that should have said something, 9 left words out or misspelt them, and all Japanese was
 wrong (2027-01-01). But it keeps the writing of a picture it brings to life. So for a request with `words`:
 1. `make_still.py` makes two pictures with the words in the scene, four for other scripts than Latin, with Qwen-Image, which can
-   spell. It gets Latin letters right nearly always, Japanese about two times in three.
-2. `VIDEO_READER`, a model of Ollama's that can see, copies out what each picture says. Choose one that does not correct
-   mistakes while it reads: Muse Glimmer 1.5 read あけましで as it stood, Qwen 3.8 read あけまして.
-3. The first picture that is right becomes the clip, as a photo would.
+   spell. It gets plain Latin letters right nearly always, Japanese about two times in three, but it cannot write œ and mixes up
+   accents (vôeux, Noél). So French and Spanish words are written in capitals without accents: MEILLEURS VOEUX, FELIZ AÑO NUEVO.
+2. `VIDEO_READER`, a model of Ollama's that can see, spells out what each picture says, letter by letter: asked only to copy it, even
+   a careful model reads vœux where vôeux stands. Choose one that does not correct mistakes: Muse Glimmer 1.5 read あけましで as it
+   stood, Qwen 3.8 read あけまして.
+3. The first picture that is right becomes the clip, as a photo would; one with a stray quotation mark only if there is no better.
 
 When none is right, for words on a person's own photo, or without `VIDEO_STILLS`, `make_clip.py` draws the words on the finished
 frames instead: large, in the lower part of the picture. In Japanese a space shows where a line may end.
+
+## Sound
+The video model makes the sound together with the picture, and does what it is told: asked for "soft wind and magical chime sounds" it
+made clips of -25 to -64 LUFS, all but silent; asked for a music box and sleigh bells, the same scene came out at -12 to -15
+(2027-01-01). So the chat model has to give `sounds` apart from the scene: particular sounds with their source, and music for a
+greeting. `make_clip.py` then brings every clip to -16 LUFS, but makes none more than 24 dB louder: what is left below that is a hum.
 
 ## Times and sizes
 About 35 seconds for a clip of 5 seconds on an RTX 5090, 55 for 10 and 110 for 20, which is the most: it takes 29.5 of the

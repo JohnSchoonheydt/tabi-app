@@ -77,6 +77,11 @@ class MakeVideo(Patched):
         self.assertEqual(self.passes, [])              # no places pass for a few words about the clip
         self.assertIn(server.VIDEO_NOTE.strip()[:60], self.sent[0][0][0]["content"])
 
+    def test_sounds_are_sent_apart_from_the_scene(self):
+        self.run_with(("", call(prompt="Snow falls.", sounds=" Sleigh  bells jingle. ")), (SAID, []))
+        self.assertEqual(self.calls[0][2], {"prompt": "Snow falls.", "shape": "wide", "sounds": "Sleigh bells jingle."})
+        self.assertIn("sounds", server.VIDEO_TOOL["function"]["parameters"]["required"])
+
     def test_how_long_a_clip_is(self):
         for given, sent, told in ((20, 20, "20 seconds is being made"), ("10 seconds", 10, "10 seconds"), (12.4, 12, "12 seconds"), (5, None, "5 seconds"),
                                   (2, None, "5 seconds"), ("long", None, "5 seconds"), (None, None, "5 seconds"), ([], None, "5 seconds")):

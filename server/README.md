@@ -166,6 +166,8 @@ Asked for a video, the model calls `make_video`: one clip for each answer, 5 sec
 - A saved chat holds only a mark that there was a clip; other devices say "Video on another device".
 - Words in the clip: the model gives them in `words`, at most 60 characters, and the video service puts them in the scene and
   checks the spelling (`../video/README.md`). Scripts its font lacks (`DRAWN`) go back to the model to be put in English.
+- Sounds: the model gives them in `sounds`, which it may not leave out. Without that it asked for "soft wind", and the clip was
+  all but silent.
 - For a photo the server adds to every request that people keep their face, clothes and pose and nobody speaks. The model is
   told to make nothing sexual and nothing that shows a real person saying or doing what they did not.
 

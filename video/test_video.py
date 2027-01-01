@@ -206,6 +206,19 @@ class Service(unittest.TestCase):
         for bad in ("x" * 61, 5):
             self.assertEqual(self.ask("POST", "/clips", {"prompt": "a", "words": bad})[0], 400)
 
+    def test_sounds_reach_the_clip_but_not_the_picture(self):
+        self.with_stills("Happy New Year")
+        with self.working():
+            id_ = self.order("a cabin in the snow", words="Happy New Year", sounds=" Sleigh bells jingle brightly ")
+            self.until(id_, "done")
+            self.until(self.order("a tram"), "done")
+        still, clip, plain = self.jobs()
+        self.assertNotIn("bells", still["prompt"])
+        self.assertTrue(clip["prompt"].startswith("a cabin in the snow. Sleigh bells jingle brightly. All writing stays"), clip["prompt"])
+        self.assertEqual(plain["prompt"], "a tram")
+        self.assertEqual(V.CLIPS[id_].sounds, "")
+        self.assertEqual(self.ask("POST", "/clips", {"prompt": "a", "sounds": 5})[0], 400)
+
     def with_stills(self, *says):
         for k, v in dict(STILLS=V.MAKER, READER="muse").items():
             self.addCleanup(setattr, V, k, getattr(V, k))
@@ -227,6 +240,27 @@ class Service(unittest.TestCase):
         self.assertEqual([c for c in self.gpu.calls if c != "renew"], ["hold", "unload", "read", "read", "unload", "release"])
         self.assertEqual([n for n in os.listdir(self.dir) if not n.endswith(".mp4")], [])
         self.assertNotIn("Happy", " ".join(self.logged))
+
+    def test_accents_are_left_off_capitals(self):
+        for words, drawn in (("Meilleurs vœux", "MEILLEURS VOEUX"), ("Joyeux Noël, Amélie !", "JOYEUX NOEL, AMELIE !"), ("Garçon", "GARCON"),
+                             ("¡Feliz año nuevo, José!", "¡FELIZ AÑO NUEVO, JOSE!"),                # ano is another word
+                             ("Happy New Year", "Happy New Year"), ("It’s Emma’s day", "It’s Emma’s day"), ("よいお年を", "よいお年を"),
+                             ("Hyvää joulua", "Hyvää joulua"), ("Šťastný nový rok", "Šťastný nový rok"), ("Chúc mừng năm mới", "Chúc mừng năm mới")):
+            self.assertEqual(V.to_draw(words), drawn)
+        self.with_stills("M E I L L E U R S / V Ô E U X", "M E I L L E U R S / V O E U X")
+        with self.working():
+            self.until(self.order("a tram", words="Meilleurs vœux"), "done")
+        still, clip = self.jobs()
+        self.assertEqual((still["words"], len(still["outs"]), clip["words"], clip["photo_there"]), ("MEILLEURS VOEUX", 2, "", True))
+
+    def test_a_picture_without_a_stray_quotation_mark_goes_first(self):
+        for says, taken in ((["H i / y o u ”", "H i / y o u"], 2), (["‘ H i / y o u .", "H i / y u o"], 1)):
+            self.with_stills(*says)
+            self.logged.clear()
+            with self.working():
+                self.until(self.order("a tram", words="Hi you"), "done")
+            self.assertTrue([t for t in self.logged if "picture %d of 2" % taken in t], self.logged)
+        self.assertEqual([V.stray("J'aime", w) for w in ("J’aime", "Jaime")], [False, True])
 
     def test_words_go_on_top_when_no_picture_is_right(self):
         self.with_stills(*["あけましで よめでとう"] * 4)
@@ -446,6 +480,12 @@ class Sizes(unittest.TestCase):
             size, got = make_clip.laid_out(words, w, h, width)
             self.assertEqual(got, lines)
             self.assertLessEqual(max(map(width, got)) * size / 100, w * .9)
+
+    def test_how_much_louder(self):
+        for loudness, peak, gain in ((-16, -6, 0), (-26, -14, 10), (-12, -5, -4),       # to the usual loudness
+                                     (-26, -4, 3),                                      # the peaks keep their shape
+                                     (-64, -53, 24), (-200, -200, 0)):                  # a hum is not blown up, silence stays
+            self.assertAlmostEqual(make_clip.louder_by(loudness, peak), gain, msg=(loudness, peak))
 
     def test_a_picture_is_not_asked_for_camera_and_sounds(self):
         ask = make_still.asked({"prompt": "Snow falls on a hill, the words glow in the sky, camera moving slowly, soft wind and chimes.", "words": "Hi"})

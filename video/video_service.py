@@ -4,8 +4,8 @@
 Standard library only; the clip itself is made by make_clip.py in a process of its own, with the Python environment of
 the video model (LTX-2), so that all GPU memory is free again when it ends. Tabi's server is the only client.
 
-  POST   /clips  {"prompt", "shape": "wide" | "tall", "image": base64 JPEG/PNG, "words": text, "seconds": 5 to 20; the last
-                 three optional}   -> {"id"}   words appear in the scene, or else on top of it; 5 seconds if not said
+  POST   /clips  {"prompt", "shape": "wide" | "tall", "image": base64 JPEG/PNG, "words": text, "sounds": text, "seconds": 5 to 20;
+                 the last four optional}   -> {"id"}   words appear in the scene, or else on top of it; 5 seconds if not said
   GET    /clips/<id>        -> {"state": "waiting" | "making" | "done" | "failed", "elapsed", "reason"}
   GET    /clips/<id>.mp4    the finished clip
   DELETE /clips/<id>        stops it, or deletes it
@@ -40,6 +40,7 @@ MAX_WAITING = 3             # clips in line behind the one being made
 BODY_MAX = 5_000_000        # a request, photo included
 PROMPT_MAX = 2000
 WORDS_MAX = 60
+SOUNDS_MAX = 500
 SECONDS, SECONDS_MAX = 5, 20        # the length of a clip: usually, at most. 20 need 29.5 GB of GPU memory and 110 s
 KEEP = 24 * 3600            # seconds a clip stays
 QUIET = 15                  # seconds without a model request before a clip starts
@@ -66,7 +67,7 @@ class Clip:
         self.state, self.reason, self.cancel = "waiting", "", False
         self.created = self.since = time.time()
         self.kind = "photo" if photo else "text"
-        self.words, self.seconds = "", SECONDS
+        self.words, self.sounds, self.seconds = "", "", SECONDS
 
     def enter(self, state, reason=""):
         self.state, self.reason, self.since = state, reason, time.time()
@@ -256,16 +257,38 @@ def letters(text):
     return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
 
 
+PLAIN = dict(zip("ÁÀÂÇÉÈÊËÍÌÎÏÓÒÔÚÙÛŸ", "AAACEEEEIIIIOOOUUUY"), **{"Œ": "OE", "Ñ": "Ñ"})       # Ñ is a letter of its own
+
+
+def to_draw(words):
+    """The words as the image model can write them. It cannot do œ and mixes up accents, so French and Spanish get capitals
+    without them, as on many a card. Other languages (Hyvää, Šťastný) would be wrong without theirs and stay as they are."""
+    capitals = unicodedata.normalize("NFC", words).upper()
+    odd = [c for c in capitals if c.isalpha() and not c.isascii()]
+    return "".join(PLAIN.get(c, c) for c in capitals) if odd and all(c in PLAIN for c in odd) else words
+
+
+def stray(said, words):
+    """Is there a quotation mark in the picture that is not in the words? The image model takes some over from its request."""
+    def marks(text):
+        return set(re.sub("[‘’`´]", "'", re.sub("[“”„«»「」]", '"', text))) & {"'", '"'}
+    return bool(marks(said) - marks(words))
+
+
 def reads(path, words):
-    """Does the picture say these words, and nothing else? (More than once is fine.)"""
+    """What the picture says: "right", "stray" (right, with a stray quotation mark) or "". Saying it more than once is fine."""
     with open(path, "rb") as f:
         picture = base64.b64encode(f.read()).decode()
-    said = letters(call(OLLAMA + "/api/chat", "POST", {
-        "model": READER, "stream": False, "think": False, "options": {"num_ctx": 8192, "temperature": 0, "num_predict": 600},
-        "messages": [{"role": "user", "images": [picture], "content": "Copy the writing in this picture letter by letter, exactly as it "
-                      "is drawn, also where it is misspelt. Answer with the writing only."}]}, timeout=60)["message"]["content"])
-    wanted = letters(words)
-    return bool(said) and said == wanted * (len(said) // len(wanted))
+    # Asked to copy the writing, the reader corrects it (vôeux became vœux); spelling it out, it does not.
+    said = call(OLLAMA + "/api/chat", "POST", {
+        "model": READER, "stream": False, "think": False, "options": {"num_ctx": 8192, "temperature": 0, "num_predict": 1500},
+        "messages": [{"role": "user", "images": [picture], "content": "Spell out the writing in this picture: every single character as "
+                      "it is drawn, with its accents, one after another, separated by spaces, with / between words. Do not correct "
+                      "anything: it may be misspelt or have stray marks. Answer with the characters only."}]}, timeout=60)["message"]["content"]
+    got, wanted = letters(said), letters(words)
+    if not got or got != wanted * (len(got) // len(wanted)):
+        return ""
+    return "stray" if stray(said, words) else "right"
 
 
 # What a request says about the writing in its scene.
@@ -281,19 +304,27 @@ def without_writing(prompt):
 def picture_with(clip, hold, deadline):
     """A first picture that has the words in the scene, spelt right; None when that did not work out."""
     # Latin letters nearly always come out right, Japanese about two times in three.
-    outs = [os.path.join(DIR, "%s.still%d.png" % (clip.id, i)) for i in range(2 if letters(clip.words).isascii() else 4)]
-    job = {"prompt": clip.prompt, "words": clip.words, "shape": clip.shape, "outs": outs, "seed": secrets.randbelow(2 ** 31)}
+    words = to_draw(clip.words)
+    outs = [os.path.join(DIR, "%s.still%d.png" % (clip.id, i)) for i in range(2 if letters(words).isascii() else 4)]
+    job = {"prompt": clip.prompt, "words": words, "shape": clip.shape, "outs": outs, "seed": secrets.randbelow(2 ** 31)}
     began = time.monotonic()
     try:
         run(STILLS, job, clip, hold, deadline)
+        best = None
         for i, path in enumerate(outs):
-            if reads(path, clip.words):
-                log("words: picture %d of %d is right, after %.0f s" % (i + 1, len(outs), time.monotonic() - began))
-                photo = os.path.join(DIR, clip.id + ".photo.png")
-                os.replace(path, photo)
-                return photo
+            found = reads(path, words)
             if clip.cancel:
                 raise Stopped("stopped")
+            if found and (best is None or found == "right"):
+                best = (i, path, found)
+            if found == "right":
+                break
+        if best:
+            i, path, found = best
+            log("words: picture %d of %d is %s, after %.0f s" % (i + 1, len(outs), {"stray": "right but for a stray mark"}.get(found, found), time.monotonic() - began))
+            photo = os.path.join(DIR, clip.id + ".photo.png")
+            os.replace(path, photo)
+            return photo
         log("words: none of %d pictures is right, after %.0f s" % (len(outs), time.monotonic() - began))
     except Exception as e:
         if clip.cancel or (hold and hold.lost):
@@ -306,17 +337,19 @@ def picture_with(clip, hold, deadline):
 
 def make(clip, hold, began):
     part = os.path.join(DIR, clip.id + ".part.mp4")
-    prompt, words = clip.prompt, clip.words
+    prompt, words, more = clip.prompt, clip.words, ""
     if STILLS and READER and letters(words) and not clip.photo:
         clip.photo = picture_with(clip, hold, began + STILLS_LIMIT)
         unload_models(clip)             # the reader
         if clip.photo:
             words = ""
-            prompt += " All writing stays exactly as it is, sharp and still. One continuous shot that goes on, evenly lit from beginning to end."
+            more = " All writing stays exactly as it is, sharp and still. One continuous shot that goes on, evenly lit from beginning to end."
         else:
             prompt = without_writing(prompt)
+    if clip.sounds:                     # apart from the scene until here: the picture is not asked for them
+        prompt = "%s. %s." % (prompt.rstrip(" .,;"), clip.sounds.rstrip(" .,;"))
     try:
-        run(MAKER, {"prompt": prompt, "shape": clip.shape, "photo": clip.photo, "out": part, "seed": secrets.randbelow(2 ** 31),
+        run(MAKER, {"prompt": prompt + more, "shape": clip.shape, "photo": clip.photo, "out": part, "seed": secrets.randbelow(2 ** 31),
                     "words": words, "seconds": clip.seconds}, clip, hold, began + LIMIT)
         os.replace(part, clip.file)
     finally:
@@ -351,7 +384,7 @@ def work(clip):
             hold.release()
         if clip.photo:
             remove(clip.photo)
-        clip.prompt = clip.words = ""
+        clip.prompt = clip.words = clip.sounds = ""
         if clip.state == "failed":
             remove(clip.file)
 
@@ -469,6 +502,7 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(n))
             prompt = data["prompt"].strip()[:PROMPT_MAX]
             words = (data.get("words") or "").strip()
+            sounds = (data.get("sounds") or "").strip()[:SOUNDS_MAX]
             seconds = data.get("seconds", SECONDS)
             if type(seconds) is not int or not SECONDS <= seconds <= SECONDS_MAX:
                 return self.send(400, {"error": "seconds: %d to %d" % (SECONDS, SECONDS_MAX)})
@@ -478,7 +512,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError, AttributeError):
             return self.send(400, {"error": "bad request"})
         clip = Clip(prompt, data.get("shape", "wide"))
-        clip.words, clip.seconds = words, seconds
+        clip.words, clip.sounds, clip.seconds = words, sounds, seconds
         with LOCK:
             if len(LINE) >= MAX_WAITING:
                 return self.send(429, {"error": "full"})
@@ -505,7 +539,7 @@ class Handler(BaseHTTPRequestHandler):
                 LINE.remove(clip)
         if waiting:
             remove(*[p for p in (clip.photo,) if p])
-            clip.prompt = clip.words = ""
+            clip.prompt = clip.words = clip.sounds = ""
             clip.enter("failed", "stopped")
             count_end(clip, "stopped")
         elif clip.state == "done":

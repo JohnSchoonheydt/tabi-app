@@ -3,6 +3,7 @@
 {"prompt", "shape": "wide" | "tall", "photo": path or null, "out": path, "seed", "words": text or ""}. VIDEO_MODELS is the
 folder with the model's files, laid out as in the repository unsloth/LTX-2.5 on Hugging Face.
 
+The sound is brought to a usual loudness: left alone, the model's clips differ by 50 dB and some are all but silent.
 The model cannot spell: it leaves words out and misspells them, so `words` are drawn on the finished frames, in the font
 file VIDEO_FONT."""
 import itertools, json, os, re, sys
@@ -116,6 +117,52 @@ def with_words(segments, words):
         yield dataclasses.replace(segment, video=(video * (1 - alpha) + color).to(video.dtype))
 
 
+# ---------- sound ----------
+LOUDNESS, PEAK = -16.0, -1.0            # LUFS, as on most phones and sites; dB below full scale
+LOUDER = 24.0                           # dB at most: what is quieter than that is a hum, and would be a loud one
+
+
+def louder_by(loudness, peak):
+    """dB to add to a sound of this loudness (LUFS) and highest peak (dB below full scale)."""
+    if loudness < -100:
+        return 0.0
+    return min(LOUDNESS - loudness, PEAK - peak, LOUDER)
+
+
+def loudness_of(waveform, rate):
+    """LUFS of a whole sound (channels x samples), as in ITU-R BS.1770: what the ear hears best counts most, pauses do not."""
+    import torch
+    x = waveform.detach().to("cpu", torch.float64).reshape(-1, waveform.shape[-1])
+    z = torch.exp(-2j * torch.pi * torch.fft.rfftfreq(x.shape[-1], 1 / rate).to(torch.float64) / 48000)
+    shelf = (1.53512485958697 - 2.69169618940638 * z + 1.19839281085285 * z ** 2) / (1 - 1.69065929318241 * z + 0.73248077421585 * z ** 2)
+    low_cut = (1 - 2 * z + z ** 2) / (1 - 1.99004745483398 * z + 0.99007225036621 * z ** 2)
+    x = torch.fft.irfft(torch.fft.rfft(x) * shelf * low_cut, n=x.shape[-1])
+    block = min(x.shape[-1], int(.4 * rate))
+    power = x.unfold(-1, block, max(1, block // 4)).pow(2).mean(-1).sum(0)
+
+    def level(p):
+        return float(-0.691 + 10 * torch.log10(p.mean() + 1e-30))
+    power = power[power > 10 ** ((-70 + .691) / 10)]
+    if not len(power):
+        return -200.0
+    return level(power[power > 10 ** ((level(power) - 10 + .691) / 10)])
+
+
+def at_usual_loudness(segments):
+    """The model's finished segments, all louder or softer by what suits the first: a clip this short is one segment."""
+    import dataclasses
+    import math
+    factor = None
+    for segment in segments:
+        sound = segment.audio
+        if sound is not None:
+            if factor is None:
+                peak = 20 * math.log10(max(float(sound.waveform.abs().max()), 1e-10))
+                factor = 10 ** (louder_by(loudness_of(sound.waveform, sound.sampling_rate), peak) / 20)
+            segment = dataclasses.replace(segment, audio=dataclasses.replace(sound, waveform=(sound.waveform * factor).clamp(-1, 1)))
+        yield segment
+
+
 def arguments(job, models):
     w, h = SIZES[job["shape"]]
     photo = []
@@ -135,9 +182,12 @@ if __name__ == "__main__":
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import runpy
     job = json.load(sys.stdin)
-    if job.get("words"):
-        from ltx_pipelines.utils import media_io
-        encode = media_io.encode_media_segments
-        media_io.encode_media_segments = lambda segments, **more: encode(with_words(segments, job["words"]), **more)
+    from ltx_pipelines.utils import media_io
+    encode = media_io.encode_media_segments
+
+    def finished(segments, **more):
+        segments = at_usual_loudness(segments)
+        return encode(with_words(segments, job["words"]) if job.get("words") else segments, **more)
+    media_io.encode_media_segments = finished
     sys.argv = ["distilled"] + arguments(job, os.environ["VIDEO_MODELS"])
     runpy.run_module("ltx_pipelines.distilled", run_name="__main__", alter_sys=False)

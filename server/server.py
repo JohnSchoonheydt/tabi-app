@@ -209,11 +209,17 @@ VIDEO_TOOL = {"type": "function", "function": {
     "name": "make_video",
     "description": "Make a video clip of 5 to 20 seconds with sound, from a description or from the user's newest photo. It is "
                    "made after your answer and appears below it. Only when the user asks for a video, clip or animation.",
-    "parameters": {"type": "object", "required": ["prompt"], "properties": {
+    "parameters": {"type": "object", "required": ["prompt", "sounds"], "properties": {
         "prompt": {"type": "string", "description": "What the clip shows, in English, as one paragraph in the present "
                    "tense: the subject and its one simple movement, the place, the light, the camera (usually still or "
-                   "moving slowly) and the sounds. For a photo: only what moves in it and how. If longer than 5 "
+                   "moving slowly). For a photo: only what moves in it and how. If longer than 5 "
                    "seconds: what happens one after the other, about one movement for every 5 seconds."},
+        "sounds": {"type": "string", "description": "What is heard, in English: two or three particular sounds of the things in "
+                   "the scene, each with its source, clear and close by. A tram: its bell rings, its wheels rattle over the rails. The "
+                   "sea: waves roll in and break, gulls cry. A greeting or a party always begins with music, with an instrument "
+                   "and mood that suit the scene (snow: a music box plays a cheerful melody, sleigh bells jingle); other clips have "
+                   "music only if the user asked for it. Never soft, gentle, faint, quiet or distant sounds, falling snow, or wind alone: they come out almost "
+                   "silent."},
         "seconds": {"type": "integer", "description": "Only if the user named a length: that many seconds, at most 20. "
                     "Leave it out otherwise: the clip is 5 seconds long then."},
         "words": {"type": "string", "description": "Only if words should be readable in the clip: exactly those words, in the "
@@ -270,8 +276,8 @@ VIDEO_NOTE = """
 When the user asks for a video, clip or animation, use the make_video tool: one clip with sound for each
 answer. It is 5 seconds long unless the user names another length, up to 20 seconds. If they ask for more than 20, make no
 clip yet: say that 20 seconds is the most and ask whether to make one of 20. Do not offer one they did not ask for. If they want their photo to move, set use_photo. People in a photo only make
-small, natural movements. If they want words in the clip, or a greeting for an occasion, give the words in `words`. For a
-countdown make a festive clip with a greeting. Call the tool first and write about the clip afterwards. Maps and exact real
+small, natural movements. If they want words in the clip, or a greeting for an occasion, give the words in `words`; the
+`sounds` of a greeting begin with cheerful music, also in a quiet snowy scene. For a countdown make a festive clip with a greeting. Call the tool first and write about the clip afterwards. Maps and exact real
 places do not come out right: make the nearest thing that does, and say so.
 Do not make a clip that is sexual, or that shows a real person saying or doing something they did not. Afterwards say in
 one or two sentences what the clip will show; it appears below your answer by itself, so write no link to it."""
@@ -504,6 +510,9 @@ def start_video(args, photo):
         body["seconds"] = seconds
     if words:
         body["words"] = words
+    sounds = " ".join(str(args.get("sounds") or "").split())[:400]
+    if sounds:
+        body["sounds"] = sounds
     if args.get("use_photo"):
         if not photo:
             return None, "There is no photo in this chat. Ask the user to attach it, or make the clip from words."
