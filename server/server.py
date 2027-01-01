@@ -21,7 +21,7 @@ No message content is logged. Nothing is stored on disk for a device without a n
 - With SERPAPI_KEY set, the model may also call search_flights: fares and times from Google Flights, by way of
   SerpApi (see "flights" below). With TRANSIT_CONTACT set, search_trains: European train timetables from
   Transitous (see "trains" below), and estimate_drive: road distance and fuel cost of a car trip (see "driving").
-- With VIDEO_URL and VIDEO_KEY set, it may also call make_video: a 5-second clip from words or from the photo, made by
+- With VIDEO_URL and VIDEO_KEY set, it may also call make_video: a clip of 5 to 20 seconds from words or from the photo, made by
   the service in ../video. The answer ends without waiting for it: the client asks GET /api/video/<id> how far it is,
   fetches /api/video/<id>.mp4 and keeps it on the device; POST /api/video/stop ends it.
 Env (see chat.env.example): CHAT_PASSWORD_HASH, CHAT_SECRET, OLLAMA_URL, SEARX_URL, CHAT_BIND, CHAT_PORT, CHAT_STORE,
@@ -45,7 +45,8 @@ TRANSIT_CONTACT = os.environ.get("TRANSIT_CONTACT", "")
 VIDEO_URL = os.environ.get("VIDEO_URL", "").rstrip("/")     # the video service; without it and its key, no make_video tool
 VIDEO_KEY = os.environ.get("VIDEO_KEY", "")
 VIDEO_ID = re.compile(r"^[0-9a-f]{32}$")
-VIDEO_MAX = 60_000_000    # bytes of one clip (usually 2 to 6 million)
+VIDEO_MAX = 60_000_000    # bytes of one clip (usually 1 to 6 million)
+VIDEO_SECONDS = 5, 20     # the length of a clip: usually, at most (the video service refuses more, too)
 BUSY_EVERY = 3            # seconds between looks at what the GPU is doing while an answer waits
 MODELS = {"muse": "muse-glimmer-1.5:30b", "qwen": "qwen3.8:27b"}
 DEFAULT_MODEL = "muse"
@@ -206,12 +207,15 @@ DRIVE_TOOL = {"type": "function", "function": {
 
 VIDEO_TOOL = {"type": "function", "function": {
     "name": "make_video",
-    "description": "Make a 5-second video clip with sound, from a description or from the user's newest photo. It is "
+    "description": "Make a video clip of 5 to 20 seconds with sound, from a description or from the user's newest photo. It is "
                    "made after your answer and appears below it. Only when the user asks for a video, clip or animation.",
     "parameters": {"type": "object", "required": ["prompt"], "properties": {
         "prompt": {"type": "string", "description": "What the clip shows, in English, as one paragraph in the present "
                    "tense: the subject and its one simple movement, the place, the light, the camera (usually still or "
-                   "moving slowly) and the sounds. For a photo: only what moves in it and how."},
+                   "moving slowly) and the sounds. For a photo: only what moves in it and how. If longer than 5 "
+                   "seconds: what happens one after the other, about one movement for every 5 seconds."},
+        "seconds": {"type": "integer", "description": "Only if the user named a length: that many seconds, at most 20. "
+                    "Leave it out otherwise: the clip is 5 seconds long then."},
         "words": {"type": "string", "description": "Only if words should be readable in the clip: exactly those words, in the "
                   "user's language, at most 60 characters, e.g. Happy New Year. Then say in prompt where they are written and in "
                   "what, as part of the scene (carved in a wooden sign, letters of snow on the ground, icing on the cake, "
@@ -263,8 +267,9 @@ in miles and km, the consumption in L/100 km and mpg, the fuel and its cost with
 when the consumption is your estimate and that tolls, ferries and parking are extra. To compare with the train or a
 flight, search those too."""
 VIDEO_NOTE = """
-When the user asks for a video, clip or animation, use the make_video tool: one clip of 5 seconds with sound for each
-answer. Do not offer one they did not ask for. If they want their photo to move, set use_photo. People in a photo only make
+When the user asks for a video, clip or animation, use the make_video tool: one clip with sound for each
+answer. It is 5 seconds long unless the user names another length, up to 20 seconds. If they ask for more than 20, make no
+clip yet: say that 20 seconds is the most and ask whether to make one of 20. Do not offer one they did not ask for. If they want their photo to move, set use_photo. People in a photo only make
 small, natural movements. If they want words in the clip, or a greeting for an occasion, give the words in `words`. For a
 countdown make a festive clip with a greeting. Call the tool first and write about the clip afterwards. Maps and exact real
 places do not come out right: make the nearest thing that does, and say so.
@@ -488,7 +493,15 @@ def start_video(args, photo):
         return None, "words: at most 60 characters fit. Call make_video again with fewer words, and tell the user."
     if not DRAWN.fullmatch(words):
         return None, "words: this script cannot be drawn. Call make_video again with the words in English, and tell the user why."
+    usual, most = VIDEO_SECONDS
+    said = re.search(r"\d{1,6}(\.\d+)?", str(args.get("seconds") or ""))       # a model may write "20 seconds"
+    seconds = max(usual, round(float(said.group()))) if said else usual
+    if seconds > most:
+        return None, ("No clip was made: %d seconds is too long, a clip can be at most %d. Do not call make_video again now. Tell the "
+                      "user so and ask whether you should make one of %d seconds." % (seconds, most, most))
     body = {"prompt": prompt, "shape": "tall" if args.get("shape") == "tall" else "wide"}
+    if seconds != usual:
+        body["seconds"] = seconds
     if words:
         body["words"] = words
     if args.get("use_photo"):
@@ -508,8 +521,9 @@ def start_video(args, photo):
     except Exception as e:
         log_error("make_video", e)
         return None, "Videos are not available right now (the video service does not answer). Say so."
-    return id_, ("The clip is being made and appears below your answer, usually about %s after it. Now tell the user in "
-                 "one or two sentences what it will show. Do not call make_video again." % ("two minutes" if words else "a minute"))
+    minutes = ("a minute", "two minutes", "three minutes")[min(2, int(20 + 4.5 * seconds + (70 if words else 0)) // 60)]
+    return id_, ("The clip of %d seconds is being made and appears below your answer, usually about %s after it. Now tell the user in "
+                 "one or two sentences what it will show. Do not call make_video again." % (seconds, minutes))
 
 
 def stop_video(id_):

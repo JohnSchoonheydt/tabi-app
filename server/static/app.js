@@ -26,7 +26,7 @@ const STATUS = {
   overlay: 'Translating the picture… / 画像を翻訳中…',
 };
 const BUSY = {      // other work is ahead of this answer
-  video: 'A video is being made. Your answer comes right after it, in about a minute… / 動画を作成中です。終わりしだいお答えします（約1分）…',
+  video: 'A video is being made. Your answer comes right after it, in one to three minutes… / 動画を作成中です。終わりしだいお答えします（1〜3分）…',
   other: 'The AI is busy with another task. Your answer starts when that is done… / AIは別の作業中です。終わりしだいお答えします…',
 };
 const LANG = (navigator.language || 'en').toLowerCase().startsWith('ja') ? 'ja' : 'en';
@@ -107,7 +107,7 @@ let videos = JSON.parse(localStorage.getItem('videos') || '{}');
 const saveVideos = () => localStorage.setItem('videos', JSON.stringify(videos));
 const VIDEO = {
   waiting: 'The video starts as soon as the AI is free… / AIが空きしだい動画を作成します…',
-  making: 'Making the video, about a minute… / 動画を作成中（約1分）…',
+  making: 'Making the video, one to three minutes… / 動画を作成中（1〜3分）…',
   stopped: 'Video stopped. / 動画を停止しました。',
   busy: 'The AI was busy for too long to make the video. Please ask again later. / AIが混み合っていて動画を作成できませんでした。',
   failed: 'The video could not be made. Please ask again. / 動画を作成できませんでした。',

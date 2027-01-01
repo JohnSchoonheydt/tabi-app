@@ -1,6 +1,6 @@
 # Video clips
 
-Makes 5-second clips with sound for the chat, from words or from a photo, with [LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5)
+Makes clips of 5 to 20 seconds with sound for the chat, from words or from a photo, with [LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5)
 on the machine with the GPU. The chat works without it: the model is offered its `make_video` tool only when the chat
 server has `VIDEO_URL` and `VIDEO_KEY`.
 
@@ -41,7 +41,8 @@ When none is right, for words on a person's own photo, or without `VIDEO_STILLS`
 frames instead: large, in the lower part of the picture. In Japanese a space shows where a line may end.
 
 ## Times and sizes
-About 50 seconds for a clip on an RTX 5090: 1280×704, 704×1280, or the size nearest to the photo's own shape with as many
+About 35 seconds for a clip of 5 seconds on an RTX 5090, 55 for 10 and 110 for 20, which is the most: it takes 29.5 of the
+32 GB. Words in the scene add about 70. The size is 1280×704, 704×1280, or the size nearest to the photo's own shape with as many
 pixels. A clip is ended after 5 minutes.
 
 ## Setting it up

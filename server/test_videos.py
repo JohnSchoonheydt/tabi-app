@@ -77,6 +77,23 @@ class MakeVideo(Patched):
         self.assertEqual(self.passes, [])              # no places pass for a few words about the clip
         self.assertIn(server.VIDEO_NOTE.strip()[:60], self.sent[0][0][0]["content"])
 
+    def test_how_long_a_clip_is(self):
+        for given, sent, told in ((20, 20, "20 seconds is being made"), ("10 seconds", 10, "10 seconds"), (12.4, 12, "12 seconds"), (5, None, "5 seconds"),
+                                  (2, None, "5 seconds"), ("long", None, "5 seconds"), (None, None, "5 seconds"), ([], None, "5 seconds")):
+            self.calls.clear()
+            self.sent.clear()
+            self.run_with(("", call(prompt="Snow.", seconds=given)), (SAID, []))
+            self.assertEqual(self.calls[0][2].get("seconds"), sent, given)
+            self.assertIn(told, self.sent[1][0][-1]["content"])
+
+    def test_a_clip_that_would_be_too_long_is_not_made(self):
+        for seconds in (21, 60, "90 seconds", 10 ** 9):
+            self.calls.clear()
+            self.sent.clear()
+            job = self.run_with(("", call(prompt="Snow.", seconds=seconds)), ("At most 20 seconds.", []))
+            self.assertEqual((self.calls, self.events(job, "video"), self.events(job, "error")), ([], [], []))
+            self.assertIn("at most 20", self.sent[1][0][-1]["content"])
+
     def test_a_clip_from_the_photo_is_not_translated_too(self):
         self.run_with(("", call(prompt="The tram moves.", use_photo=True)), (SAID, []), photo=PHOTO)
         body = self.calls[0][2]

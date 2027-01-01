@@ -10,7 +10,7 @@ struct VideoCard: View {
 
     static func text(_ state: String?) -> String {
         switch state {
-        case "making": "Making the video, about a minute… / 動画を作成中（約1分）…"
+        case "making": "Making the video, one to three minutes… / 動画を作成中（1〜3分）…"
         case "stopped": "Video stopped. / 動画を停止しました。"
         case "busy": "The AI was busy for too long to make the video. Please ask again later. / AIが混み合っていて動画を作成できませんでした。"
         case nil, "waiting": "The video starts as soon as the AI is free… / AIが空きしだい動画を作成します…"

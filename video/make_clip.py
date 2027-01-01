@@ -7,7 +7,7 @@ The model cannot spell: it leaves words out and misspells them, so `words` are d
 file VIDEO_FONT."""
 import itertools, json, os, re, sys
 
-FRAMES = 121                            # at 24 a second: 5 seconds
+FPS = 24                                # the number of frames must be a multiple of 8, and one more
 SIZES = {"wide": (1280, 704), "tall": (704, 1280)}
 AREA = 1280 * 704                       # what fits in 32 GB with the 8-bit model; both sides must be multiples of 64
 
@@ -127,7 +127,7 @@ def arguments(job, models):
             "--video-vae-path", models + "/vae/ltx-2.5-video-vae-conv-bf16.safetensors",
             "--audio-vae-path", models + "/vae/ltx-2.5-audio-vae-bf16.safetensors",
             "--spatial-upsampler-path", models + "/latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
-            "--quantization", "fp8-cast", "--width", str(w), "--height", str(h), "--num-frames", str(FRAMES),
+            "--quantization", "fp8-cast", "--width", str(w), "--height", str(h), "--num-frames", str(FPS * job.get("seconds", 5) + 1),
             "--seed", str(job["seed"]), "--output-path", job["out"], "--prompt=" + job["prompt"]] + photo
 
 

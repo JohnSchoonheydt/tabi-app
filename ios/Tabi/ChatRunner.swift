@@ -25,7 +25,7 @@ final class ChatRunner {
     ]
     /// Other work is ahead of this answer.
     static let busyText: [String: String] = [
-        "video": "A video is being made. Your answer comes right after it, in about a minute… / 動画を作成中です。終わりしだいお答えします（約1分）…",
+        "video": "A video is being made. Your answer comes right after it, in one to three minutes… / 動画を作成中です。終わりしだいお答えします（1〜3分）…",
         "other": "The AI is busy with another task. Your answer starts when that is done… / AIは別の作業中です。終わりしだいお答えします…",
     ]
 

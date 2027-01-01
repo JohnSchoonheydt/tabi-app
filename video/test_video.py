@@ -263,6 +263,39 @@ class Service(unittest.TestCase):
             self.assertEqual(self.ask("GET", path)[0], 404, path)
         self.assertEqual(os.listdir(self.dir), [])
 
+    def test_how_long_a_clip_is(self):
+        for bad in (4, 21, 600, 0, -5, "10", 10.5, True, None, [10]):
+            status, d = self.ask("POST", "/clips", {"prompt": "x", "seconds": bad})
+            self.assertEqual((status, d), (400, {"error": "seconds: 5 to 20"}), bad)
+        self.assertEqual(len(V.LINE), 0)
+        needs = []
+        with self.working():
+            V.gpu_free_mb = lambda: needs.append(1) or 28000        # enough for a short clip, not for a long one
+            for seconds in ({}, {"seconds": 10}):
+                self.until(self.order(**seconds), "done")
+        with open(os.environ["SEEN"]) as f:
+            self.assertEqual([json.loads(line)["seconds"] for line in f], [5, 10])
+        for seconds, room in ((10, True), (20, False)):
+            clip = V.Clip("x")
+            clip.seconds, self.gpu.models = seconds, []
+            now = [0.0]
+            V.time, old = type("T", (), {"monotonic": staticmethod(lambda: now.__setitem__(0, now[0] + 5) or now[0]), "sleep": staticmethod(lambda s: None)}), V.time
+            try:
+                if room:
+                    V.unload_models(clip)
+                else:
+                    self.assertRaises(V.Stopped, V.unload_models, clip)
+            finally:
+                V.time = old
+
+    def test_the_number_of_frames(self):
+        for seconds, frames in ((None, "121"), (10, "241"), (20, "481")):
+            job = {"shape": "wide", "seed": 1, "out": "o", "prompt": "p"}
+            if seconds:
+                job["seconds"] = seconds
+            a = make_clip.arguments(job, "/m")
+            self.assertEqual(a[a.index("--num-frames") + 1], frames)
+
     def test_the_line_has_room_for_three(self):
         ids = [self.order("clip %d" % i) for i in range(3)]
         self.assertEqual(self.ask("POST", "/clips", {"prompt": "one more"})[0], 429)

@@ -157,7 +157,7 @@ first). Photos always go to Qwen, whatever model is selected: it locates text ac
 - The server stores no photo, also not for saved chats. The page keeps them in IndexedDB, the app in its own database, both on the device only.
 
 ## Videos (since 2027-01-01)
-Asked for a video, the model calls `make_video`: one 5-second clip for each answer, from words or from the newest photo
+Asked for a video, the model calls `make_video`: one clip for each answer, 5 seconds long or up to 20 when asked for, from words or from the newest photo
 (`use_photo`). The clip is made by the service in `../video`; without `VIDEO_URL` and `VIDEO_KEY` there is no such tool.
 - The answer does not wait for the clip. It carries an event `{"type": "video", "id"}`, and the client then asks
   `GET /api/video/<id>` (`waiting`, `making`, `done`, or `failed` with a `reason`), fetches `/api/video/<id>.mp4` and keeps it on

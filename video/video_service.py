@@ -4,8 +4,8 @@
 Standard library only; the clip itself is made by make_clip.py in a process of its own, with the Python environment of
 the video model (LTX-2), so that all GPU memory is free again when it ends. Tabi's server is the only client.
 
-  POST   /clips  {"prompt", "shape": "wide" | "tall", "image": base64 JPEG/PNG, "words": text; both optional}
-                            -> {"id"}   words appear in the scene, or else on top of it
+  POST   /clips  {"prompt", "shape": "wide" | "tall", "image": base64 JPEG/PNG, "words": text, "seconds": 5 to 20; the last
+                 three optional}   -> {"id"}   words appear in the scene, or else on top of it; 5 seconds if not said
   GET    /clips/<id>        -> {"state": "waiting" | "making" | "done" | "failed", "elapsed", "reason"}
   GET    /clips/<id>.mp4    the finished clip
   DELETE /clips/<id>        stops it, or deletes it
@@ -40,6 +40,7 @@ MAX_WAITING = 3             # clips in line behind the one being made
 BODY_MAX = 5_000_000        # a request, photo included
 PROMPT_MAX = 2000
 WORDS_MAX = 60
+SECONDS, SECONDS_MAX = 5, 20        # the length of a clip: usually, at most. 20 need 29.5 GB of GPU memory and 110 s
 KEEP = 24 * 3600            # seconds a clip stays
 QUIET = 15                  # seconds without a model request before a clip starts
 PATIENCE = 30               # after this long it no longer waits for quiet: new requests wait, the running one finishes
@@ -50,6 +51,7 @@ LIMIT = 300                 # seconds from holding the GPU to the end: a held re
 LEASE, RENEW = 60, 15
 POLL = 1.0
 GPU_FREE_MB = int(os.environ.get("VIDEO_GPU_MB", "27000"))     # free GPU memory a clip needs
+GPU_MORE_MB = 3500          # and that much more when it is longer than 10 seconds
 CLIP_ID = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -64,7 +66,7 @@ class Clip:
         self.state, self.reason, self.cancel = "waiting", "", False
         self.created = self.since = time.time()
         self.kind = "photo" if photo else "text"
-        self.words = ""
+        self.words, self.seconds = "", SECONDS
 
     def enter(self, state, reason=""):
         self.state, self.reason, self.since = state, reason, time.time()
@@ -202,14 +204,14 @@ def gpu_free_mb():
         return GPU_FREE_MB      # cannot be read: try
 
 
-def unload_models():
+def unload_models(clip):
     """Ask Ollama to let go of its models (straight, not through the line, which is held) and wait for the memory."""
-    end = time.monotonic() + 30
+    end, need = time.monotonic() + 30, GPU_FREE_MB + (GPU_MORE_MB if clip.seconds > 10 else 0)
     while time.monotonic() < end:
         loaded = call(OLLAMA + "/api/ps").get("models") or []
         for m in loaded:
             call(OLLAMA + "/api/generate", "POST", {"model": m["name"], "keep_alive": 0}, timeout=30)
-        if not loaded and gpu_free_mb() >= GPU_FREE_MB:
+        if not loaded and gpu_free_mb() >= need:
             return
         time.sleep(POLL / 2)
     raise Stopped("busy")
@@ -307,7 +309,7 @@ def make(clip, hold, began):
     prompt, words = clip.prompt, clip.words
     if STILLS and READER and letters(words) and not clip.photo:
         clip.photo = picture_with(clip, hold, began + STILLS_LIMIT)
-        unload_models()                 # the reader
+        unload_models(clip)             # the reader
         if clip.photo:
             words = ""
             prompt += " All writing stays exactly as it is, sharp and still. One continuous shot that goes on, evenly lit from beginning to end."
@@ -315,7 +317,7 @@ def make(clip, hold, began):
             prompt = without_writing(prompt)
     try:
         run(MAKER, {"prompt": prompt, "shape": clip.shape, "photo": clip.photo, "out": part, "seed": secrets.randbelow(2 ** 31),
-                    "words": words}, clip, hold, began + LIMIT)
+                    "words": words, "seconds": clip.seconds}, clip, hold, began + LIMIT)
         os.replace(part, clip.file)
     finally:
         remove(part)
@@ -329,7 +331,7 @@ def work(clip):
         held = time.monotonic()
         clip.enter("making")
         count_time("wait", clip, time.time() - clip.created)
-        unload_models()
+        unload_models(clip)
         make(clip, hold, held)
         if clip.cancel:
             raise Stopped("stopped")
@@ -467,13 +469,16 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(n))
             prompt = data["prompt"].strip()[:PROMPT_MAX]
             words = (data.get("words") or "").strip()
+            seconds = data.get("seconds", SECONDS)
+            if type(seconds) is not int or not SECONDS <= seconds <= SECONDS_MAX:
+                return self.send(400, {"error": "seconds: %d to %d" % (SECONDS, SECONDS_MAX)})
             raw = photo_bytes(data["image"]) if data.get("image") else None
             if not prompt or len(words) > WORDS_MAX or data.get("shape", "wide") not in ("wide", "tall") or (data.get("image") and not raw):
                 raise ValueError
         except (ValueError, KeyError, TypeError, AttributeError):
             return self.send(400, {"error": "bad request"})
         clip = Clip(prompt, data.get("shape", "wide"))
-        clip.words = words
+        clip.words, clip.seconds = words, seconds
         with LOCK:
             if len(LINE) >= MAX_WAITING:
                 return self.send(429, {"error": "full"})
