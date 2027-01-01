@@ -24,6 +24,9 @@ failing: a small proxy in front of Ollama that
 A clip starts after 15 quiet seconds. Under steady use it waits 30 seconds, then lets the answer under way finish and
 goes first. The chat server reads the same `GET /gpu` to tell people what their answer is waiting for.
 
+`GET /metrics` gives Prometheus the number of clips, how they ended, and how long they waited and took. It needs no key
+and holds nothing but numbers; let Prometheus's address in with a second `IPAddressAllow=` in the drop-in.
+
 ## Times and sizes
 About 50 seconds for a clip on an RTX 5090: 1280×704, 704×1280, or the size nearest to the photo's own shape with as many
 pixels. A clip is ended after 5 minutes.

@@ -155,6 +155,36 @@ class Service(unittest.TestCase):
         self.assertEqual(calls, ["hold", "unload", "release"])
         self.assertNotIn("tram", " ".join(self.logged))
 
+    def numbers(self):
+        """What /metrics says, without the lines that are 0."""
+        status, text = self.ask("GET", "/metrics", key="none")
+        self.assertEqual(status, 200)
+        rows = [line.rsplit(" ", 1) for line in text.decode().splitlines() if not line.startswith("#")]
+        self.assertEqual(len(rows), 20)
+        return {k: float(v) for k, v in rows if float(v)}
+
+    def test_what_the_dashboard_reads(self):
+        for name, zero in (("ENDED", 0), ("TIMES", None)):
+            old = getattr(V, name)
+            self.addCleanup(setattr, V, name, old)
+            setattr(V, name, {k: 0 if zero == 0 else [0, 0.0] for k in old})
+        self.assertEqual(self.numbers(), {})
+        waiting = self.order("a secret garden")
+        self.assertEqual(self.numbers(), {'tabi_video_clips{state="waiting"}': 1})
+        self.ask("DELETE", "/clips/" + waiting)
+        with self.working():
+            self.until(self.order("a tram"), "done")
+            self.until(self.order("a bridge", image=base64.b64encode(PNG).decode()), "done")
+            self.until(self.order("crash"), "failed")
+        n = self.numbers()
+        self.assertEqual({k: v for k, v in n.items() if "_sum" not in k}, {
+            'tabi_video_clips_total{kind="text",result="stopped"}': 1, 'tabi_video_clips_total{kind="text",result="done"}': 1,
+            'tabi_video_clips_total{kind="photo",result="done"}': 1, 'tabi_video_clips_total{kind="text",result="failed"}': 1,
+            'tabi_video_wait_seconds_count{kind="text"}': 2, 'tabi_video_wait_seconds_count{kind="photo"}': 1,
+            'tabi_video_make_seconds_count{kind="text"}': 1, 'tabi_video_make_seconds_count{kind="photo"}': 1})
+        self.assertTrue(0 < n['tabi_video_make_seconds_sum{kind="text"}'] < 8)
+        self.assertNotIn(b"secret", self.ask("GET", "/metrics")[1])
+
     def test_every_request_needs_the_key(self):
         id_ = self.order()
         for method, path in (("GET", "/healthz"), ("POST", "/clips"), ("GET", "/clips/" + id_), ("GET", "/clips/%s.mp4" % id_), ("DELETE", "/clips/" + id_)):

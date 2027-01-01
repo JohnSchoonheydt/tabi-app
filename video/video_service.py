@@ -9,7 +9,8 @@ the video model (LTX-2), so that all GPU memory is free again when it ends. Tabi
   GET    /clips/<id>.mp4    the finished clip
   DELETE /clips/<id>        stops it, or deletes it
   GET    /healthz           -> {"ok": true}
-Every request needs "Authorization: Bearer <VIDEO_KEY>".
+  GET    /metrics           counts and times for Prometheus; no key needed, nothing in it but numbers
+Every other request needs "Authorization: Bearer <VIDEO_KEY>".
 
 The GPU: with GPU_URL set (a proxy in front of Ollama that can hold requests back: GET /gpu, POST and DELETE /gpu/hold),
 a clip waits for a quiet moment, holds the GPU, unloads Ollama's models, and lets go when it is done. Without GPU_URL it
@@ -54,6 +55,7 @@ class Clip:
         self.prompt, self.shape, self.photo = prompt, shape, photo
         self.state, self.reason, self.cancel = "waiting", "", False
         self.created = self.since = time.time()
+        self.kind = "photo" if photo else "text"
 
     def enter(self, state, reason=""):
         self.state, self.reason, self.since = state, reason, time.time()
@@ -66,6 +68,40 @@ class Clip:
 CLIPS = {}
 LINE = deque()
 LOCK = threading.Condition()
+
+
+# ---------- what the dashboard shows ----------
+KINDS, RESULTS = ("text", "photo"), ("done", "stopped", "busy", "too long", "failed")
+# All there at 0 from the start: Prometheus does not see the first event of a series that begins with it.
+ENDED = {(k, r): 0 for k in KINDS for r in RESULTS}
+TIMES = {(what, k): [0, 0.0] for what in ("wait", "make") for k in KINDS}       # [clips, seconds]
+
+
+def count_end(clip, result):
+    with LOCK:
+        ENDED[clip.kind, result if result in RESULTS else "failed"] += 1
+
+
+def count_time(what, clip, seconds):
+    with LOCK:
+        TIMES[what, clip.kind][0] += 1
+        TIMES[what, clip.kind][1] += seconds
+
+
+def metrics():
+    with LOCK:
+        out = ["# HELP tabi_video_clips_total Clips that ended, by how.", "# TYPE tabi_video_clips_total counter"]
+        out += ['tabi_video_clips_total{kind="%s",result="%s"} %d' % (k, r, n) for (k, r), n in ENDED.items()]
+        for what, text in (("wait", "From the request to the start of the work."), ("make", "Making a clip that was finished.")):
+            name = "tabi_video_%s_seconds" % what
+            out += ["# HELP %s %s" % (name, text), "# TYPE %s summary" % name]
+            for k in KINDS:
+                n, seconds = TIMES[what, k]
+                out += ['%s_count{kind="%s"} %d' % (name, k, n), '%s_sum{kind="%s"} %.3f' % (name, k, seconds)]
+        now = [c.state for c in CLIPS.values()]
+        out += ["# HELP tabi_video_clips Clips waiting or being made now.", "# TYPE tabi_video_clips gauge"]
+        out += ['tabi_video_clips{state="%s"} %d' % (s, now.count(s)) for s in ("waiting", "making")]
+    return "\n".join(out) + "\n"
 
 
 # ---------- the GPU ----------
@@ -212,17 +248,22 @@ def work(clip):
         hold = take_gpu(clip)
         held = time.monotonic()
         clip.enter("making")
+        count_time("wait", clip, time.time() - clip.created)
         unload_models()
         make(clip, hold, held + LIMIT)
         if clip.cancel:
             raise Stopped("stopped")
         log("a clip is done: waited %.0f s, made in %.0f s" % (held - began, time.monotonic() - held))
+        count_time("make", clip, time.monotonic() - held)
         clip.enter("done")
+        count_end(clip, "done")
     except Stopped as e:
         clip.enter("failed", str(e))
+        count_end(clip, str(e))
     except Exception as e:
         log("a clip failed: %s" % type(e).__name__)
         clip.enter("failed", "failed")
+        count_end(clip, "failed")
     finally:
         if hold:
             hold.release()
@@ -315,6 +356,8 @@ class Handler(BaseHTTPRequestHandler):
         return clip
 
     def do_GET(self):
+        if self.path == "/metrics":
+            return self.send(200, metrics().encode(), "text/plain; version=0.0.4")
         if not self.allowed():
             return
         if self.path == "/healthz":
@@ -353,6 +396,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(LINE) >= MAX_WAITING:
                 return self.send(429, {"error": "full"})
             if raw:
+                clip.kind = "photo"
                 clip.photo = os.path.join(DIR, clip.id + ".photo.png")
                 with open(clip.photo, "wb") as f:
                     f.write(raw)
@@ -376,6 +420,7 @@ class Handler(BaseHTTPRequestHandler):
             remove(*[p for p in (clip.photo,) if p])
             clip.prompt = ""
             clip.enter("failed", "stopped")
+            count_end(clip, "stopped")
         elif clip.state == "done":
             remove(clip.file)
             clip.enter("failed", "stopped")
