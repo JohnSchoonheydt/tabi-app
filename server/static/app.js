@@ -10,7 +10,8 @@ let job = JSON.parse(localStorage.getItem('job') || 'null');   // {id, next} whi
 let name = localStorage.getItem('name') || '';                 // chats are saved on the server under this name; '' = not saved
 let meta = JSON.parse(localStorage.getItem('meta') || 'null') || {id: uuid(), title: '', updated: chat.length ? Date.now() : 0};   // the open chat
 chat.forEach(m => { if (!m.id) m.id = uuid(); });
-$('model').value = localStorage.getItem('model') || 'qwen';
+const known = m => m === 'gemma' ? 'muse' : m;     // Muse took Gemma's place; older chats and settings still say gemma
+$('model').value = known(localStorage.getItem('model')) || 'qwen';
 $('model').onchange = () => localStorage.setItem('model', $('model').value);
 
 const STATUS = {
@@ -314,7 +315,7 @@ async function push() {
 }
 function show(doc) {
   chat = doc.messages; meta = {id: doc.id, title: doc.title, updated: doc.updated};
-  if (doc.model) { $('model').value = doc.model; localStorage.setItem('model', doc.model); }
+  if (doc.model) { $('model').value = known(doc.model); localStorage.setItem('model', known(doc.model)); }
   save(); render();
 }
 function fresh() { chat = []; meta = {id: uuid(), title: '', updated: 0}; save(); render(); }

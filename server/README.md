@@ -7,7 +7,7 @@ A password-protected chat page for one person, answering from local models (Olla
 |---|---|
 | Site | Browser or app → (Cloudflare tunnel) → nginx → `server.py` on 127.0.0.1:8787 |
 | App | `server.py` (Python standard library only), systemd unit `jonori-chat.service` (files in `/srv/chat`; the env file and the model machine's address go in a drop-in) |
-| Models | Ollama (`OLLAMA_URL`): Qwen 3.8 27b and Gemma 4 26b. Ollama queues requests itself |
+| Models | Ollama (`OLLAMA_URL`): Qwen 3.8 27b and Muse Glimmer 1.5 30b. Ollama queues requests itself |
 | Context | One size for every request (`OLLAMA_NUM_CTX`, default 131072), the same as the Ollama server's `OLLAMA_CONTEXT_LENGTH`: Ollama reloads the model (3 s, and loses its cache of the chat) whenever the size changes |
 | Search | SearXNG in Docker (`../searxng/`, `SEARX_URL`), on a private address, port 8888 |
 | Flights | Google Flights by way of SerpApi (`SERPAPI_KEY`; free plan: 250 searches a month) |
@@ -148,7 +148,7 @@ mpg (US), the fuel in litres and gallons, and its cost.
 
 ## Photos
 A user message may carry one photo (`image`: base64 JPEG/PNG, at most 3 MB; the page and the app shrink it to 1600 px
-first). Photos always go to Qwen, whatever model is selected: it locates text accurately, Gemma's positions drift.
+first). Photos always go to Qwen, whatever model is selected: it locates text accurately.
 - On the page a photo is chosen with the camera button or pasted from the clipboard (a screenshot, "Copy image").
 - Sent alone, the photo's text is translated into the phone's language (`lang`: `en` or `ja`), without web search.
   Sent with a question, the model answers the question. Follow-up questions resend only the latest photo.
@@ -178,7 +178,7 @@ Ollama nothing is said, as before.
 - Change the password: `python3 server.py hash 'new password'`, put it in `.chat.env`, restart `jonori-chat`.
   To sign everyone out, change `CHAT_SECRET` as well.
 - Search returns nothing: the engines are probably blocking the home address. `docker logs searxng` on the search
-  machine shows which. The chat still answers and says it could not check.
+  machine shows which. When all of them refuse, a line under the answer says that search was not working.
 - Tests (saved chats, the page reader, the follow-up when the model promises a check, flight and train search, one context size, Apple Maps routes, the chat window, the user's time zone, no private addresses in the repo): `python3 -m unittest discover -s server` (not copied to the server).
 - Test server on a laptop: `CHAT_STORE=/some/folder` turns saving on; `CHAT_DEV_HTTP=1` drops the cookie's `Secure` flag so the iOS simulator can log in over http
   (`-server http://localhost:PORT -testPassword … -testPrompt "" -testPhoto /path.jpg`). Never set it on the real server.

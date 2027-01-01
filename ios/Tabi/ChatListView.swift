@@ -93,7 +93,8 @@ struct ChatListView: View {
             return empty
         }
         let chat = Chat()
-        chat.model = UserDefaults.standard.string(forKey: "lastModel") ?? "qwen"
+        let last = UserDefaults.standard.string(forKey: "lastModel") ?? "qwen"
+        chat.model = last == "gemma" ? "muse" : last
         context.insert(chat)
         try? context.save()
         path = [chat]

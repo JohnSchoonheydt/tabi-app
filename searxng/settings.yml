@@ -11,3 +11,11 @@ search:
 outgoing:
   request_timeout: 6.0
   max_request_timeout: 10.0
+# Searches go to DuckDuckGo and Google (on by default) and to Brave and Yahoo. Any of them refuses for some hours after
+# a burst of searches; with four, one refusal does not empty the results. Not Bing: it answers this service with pages
+# that have nothing to do with the question (1 Jan 2027).
+engines:
+  - name: brave
+    disabled: false
+  - name: yahoo
+    disabled: false

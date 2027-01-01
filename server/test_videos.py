@@ -171,6 +171,17 @@ class Relay(Patched):
         self.assertIs(json.loads(self.ask("GET", "/api/me")[2])["video"], False)
         self.assertEqual(self.calls, [])
 
+    def test_which_model_answers(self):
+        got = {}
+        self.patch(run_job=lambda job, model, history, *a: got.update({history[-1]["content"]: model}))
+        want = {"qwen": "qwen", "muse": "muse", "gemma": "muse", "x": "qwen", "": "qwen"}     # gemma: an app from before Muse
+        for m in want:
+            self.ask("POST", "/api/chat", {"model": m, "messages": [{"role": "user", "content": "I am " + m}]})
+        end = time.time() + 5
+        while len(got) < len(want) and time.time() < end:
+            time.sleep(0.01)
+        self.assertEqual(got, {"I am " + m: server.MODELS[k] for m, k in want.items()})
+
     def test_the_chat_asks_for_clips_only_when_the_client_says_so(self):
         got = []
         self.patch(run_job=lambda *a: got.append(a[-1]))

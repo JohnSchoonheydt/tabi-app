@@ -14,7 +14,7 @@ How our instance is hosted and deployed is kept outside this repo.
 
 ## Flow
 Phone (app or browser) → Cloudflare tunnel → nginx → `server.py` → over a private network to Ollama (Qwen 3.8 27B,
-Gemma 4 26B) and SearXNG on the GPU machine. Photos and coordinates come from Wikipedia and are relayed through the
+Muse Glimmer 1.5 30B) and SearXNG on the GPU machine. Photos and coordinates come from Wikipedia and are relayed through the
 server, so the phone only ever talks to the chat's own site. Flight fares come from Google Flights by way of SerpApi,
 European train times from Transitous, and a car trip's road distance and fuel cost from OpenStreetMap and
 official fuel prices. A video clip is made on the GPU machine and then kept only on the device that asked for it.

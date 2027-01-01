@@ -12,7 +12,7 @@ Standard library only. Meant to run behind nginx (here: behind a Cloudflare tunn
 - Photos are relayed through /img so the browser only ever talks to this site.
 - A user message may carry one photo (base64 JPEG/PNG). The model answers about it (default: translate its
   text), then a second pass returns each piece of text with its translation and position, so the client can
-  draw the translation over the picture. Photos always go to Qwen: it locates text accurately, Gemma does not.
+  draw the translation over the picture. Photos always go to Qwen: it locates text accurately.
 - Saved chats: a device that sets a name keeps its chats here too (GET /api/chats, POST /api/chats/save and
   /api/chats/delete), so the same name on another device shows the same list. The name is a label, not a login:
   everyone who has the password can open any name. Photos are never saved here.
@@ -47,7 +47,8 @@ VIDEO_KEY = os.environ.get("VIDEO_KEY", "")
 VIDEO_ID = re.compile(r"^[0-9a-f]{32}$")
 VIDEO_MAX = 60_000_000    # bytes of one clip (usually 2 to 6 million)
 BUSY_EVERY = 3            # seconds between looks at what the GPU is doing while an answer waits
-MODELS = {"qwen": "qwen3.8:27b", "gemma": "gemma4:26b-a4b-it-qat"}
+MODELS = {"qwen": "qwen3.8:27b", "muse": "muse-glimmer-1.5:30b"}
+OLD_MODELS = {"gemma": "muse"}      # what older apps and saved chats still ask for -> what answers now
 COOKIE = "s"
 COOKIE_DAYS = 90
 # CHAT_DEV_HTTP=1 is for a test server on a laptop only: the iOS simulator will not keep a Secure cookie over http.
@@ -70,7 +71,7 @@ ROUTE_MODES = ("walking", "transit", "driving", "cycling")
 # pass once asked for 8192) costs a reload before every answer. Set OLLAMA_NUM_CTX to the Ollama server's own
 # OLLAMA_CONTEXT_LENGTH, the size other programs there load the models at, so they do not cause reloads either.
 # A large size costs little: Qwen 3.8 keeps attention memory on a quarter of its layers, 16.2 GB at 131072 against
-# 15.9 GB at 32768 (Gemma 14.5 against 14.3).
+# 15.9 GB at 32768.
 NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", "131072"))
 UA = "TravelNotes/1.0 (personal single-user app; python-urllib)"
 IMG_HOSTS = {"upload.wikimedia.org", "thumb.wikimedia.org"}
@@ -499,16 +500,24 @@ def stop_video(id_):
         pass            # already gone, or the service is down: it ends by itself
 
 
+SEARCH_DOWN = "Web search is not working right now. Answer from what you know and say you could not check."
+SEARCH_NOTE = {"en": "\n\n*Web search was not working for this answer. Check opening times and prices before you go.*",
+               "ja": "\n\n*この回答ではウェブ検索を利用できませんでした。営業時間や料金はお出かけ前にご確認ください。*"}
+
+
 def web_search(query):
-    """Top results from SearXNG as text for the model. Never raises."""
+    """Top results from SearXNG as text for the model; SEARCH_DOWN when it or all its engines fail. Never raises."""
     try:
         d = http_json(SEARX + "/search?" + urllib.parse.urlencode({"q": query, "format": "json"}), timeout=15)
         rows = d.get("results", [])[:6]
         if not rows:
-            return "No results (the search engines may be blocking requests). Answer from what you know and say you could not check."
+            if d.get("unresponsive_engines"):       # they refuse us (too many requests, CAPTCHA) or are down
+                return SEARCH_DOWN
+            return "No results. Search again with other words, or answer from what you know and say you could not check."
         return "\n\n".join("%s\n%s\n%s" % (r.get("title", ""), r.get("url", ""), (r.get("content") or "")[:400]) for r in rows)
     except Exception as e:
-        return "Search failed (%s). Answer from what you know and say you could not check." % type(e).__name__
+        log_error("web_search", e)
+        return SEARCH_DOWN
 
 
 # ---------- flights ----------
@@ -1560,6 +1569,11 @@ def new_job(owner=""):
         return job
 
 
+# A model's control marks, such as <|start|>: Muse now and then writes one into its answer.
+MARK = re.compile(r"<\|[a-z_]{1,20}\|>")
+MARK_BEGUN = re.compile(r"<(?:\|(?:[a-z_]{1,20}\|?)?)?$")       # the text so far ends in what may become one
+
+
 def ollama_stream(job, model, messages, tools=None):
     """Stream one model turn. Emits text events; returns (text, tool_calls, ollama's final stats)."""
     body = {"model": model, "messages": messages, "stream": True, "think": False, "keep_alive": "30m",
@@ -1568,7 +1582,13 @@ def ollama_stream(job, model, messages, tools=None):
         body["tools"] = tools
     req = urllib.request.Request(OLLAMA + "/api/chat", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
-    text, calls, stats = "", [], {}
+    text, calls, stats, held = "", [], {}, ""
+
+    def say(new):
+        nonlocal text
+        if new:
+            text += new
+            job.emit("text", t=new)
     with tell_busy(job, "waiting"):      # Ollama's answer begins with its first word
         reply = urllib.request.urlopen(req, timeout=900)     # long: the request may queue behind other GPU work
     with reply as r:
@@ -1582,12 +1602,16 @@ def ollama_stream(job, model, messages, tools=None):
                 raise RuntimeError(d["error"])
             m = d.get("message", {})
             if m.get("content"):
-                text += m["content"]
-                job.emit("text", t=m["content"])
+                held = MARK.sub("", held + m["content"])
+                begun = MARK_BEGUN.search(held)
+                cut = begun.start() if begun else len(held)
+                say(held[:cut])
+                held = held[cut:]
             calls += m.get("tool_calls") or []
             if d.get("done"):
                 stats = d
                 break
+    say(held)
     return text, calls, stats
 
 
@@ -1649,6 +1673,7 @@ def run_job(job, model, history, photo=None, lang="en", use_tools=True, tz=None,
         animated = False    # the clip is made from the photo
         nudged = False      # the model was already asked once to do the check it promised
         trains = False      # search_trains was used: Transitous is credited under the answer
+        found_web, down_web = False, False      # a web search brought results; one found the search not working
         drives = []         # estimate_drive's results: OpenStreetMap, Valhalla and the fuel prices quoted are credited
 
         def read(want):
@@ -1736,6 +1761,8 @@ def run_job(job, model, history, photo=None, lang="en", use_tools=True, tz=None,
                 searches += 1
                 job.emit("status", s="searching", q=q)
                 found = web_search(q) if q else "Empty query."
+                down_web = down_web or found == SEARCH_DOWN
+                found_web = found_web or bool(q) and found != SEARCH_DOWN
                 links += links_in(found)
                 messages.append({"role": "tool", "tool_name": "web_search", "content": found})
             if round_ + 1 == MAX_TOOL_ROUNDS:      # last turn runs without tools: make the model write the answer
@@ -1747,6 +1774,8 @@ def run_job(job, model, history, photo=None, lang="en", use_tools=True, tz=None,
                 job.emit("text", t="\n\n")
             job.emit("status", s="waiting")
         credit = (TRAIN_CREDIT if trains else "") + (drive_credit(drives) if drives else "")
+        if down_web and not found_web:
+            credit += SEARCH_NOTE[lang]
         if credit and answer.strip() and not job.cancel:
             answer += credit
             job.emit("text", t=credit)
@@ -2050,7 +2079,7 @@ def save_chat(name, chat):
         updated = int(time.time() * 1000)
     model = chat.get("model")
     doc = {"id": cid, "title": str(chat.get("title") or "")[:200], "updated": updated,
-           "model": model if isinstance(model, str) and model in MODELS else "qwen", "messages": msgs[-MAX_MESSAGES:]}
+           "model": model if isinstance(model, str) and (model in MODELS or model in OLD_MODELS) else "qwen", "messages": msgs[-MAX_MESSAGES:]}
     blob = json.dumps(doc, ensure_ascii=False).encode()
     with STORE_LOCK:
         if STORE and not name_dir(name) and store_bytes() + len(blob) > STORE_MAX:      # before a folder is made for a new name
@@ -2251,7 +2280,8 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(1)
             return self.send(403, {"error": "Wrong password."})
         if self.path == "/api/chat":
-            model = MODELS.get(data.get("model") if isinstance(data.get("model"), str) else "", MODELS["qwen"])
+            model = data.get("model") if isinstance(data.get("model"), str) else ""
+            model = MODELS.get(OLD_MODELS.get(model, model), MODELS["qwen"])
             lang = "ja" if data.get("lang") == "ja" else "en"      # the phone's language: used when a photo comes alone
             tz = str(data.get("tz") or "")[:64]                    # the device's time zone (Europe/London), for "today"
             msgs = data.get("messages")

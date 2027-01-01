@@ -31,6 +31,47 @@ class FollowUp(unittest.TestCase):
         self.assertEqual(turns, [], "the model was not asked for every scripted turn")
         return seen, had_tools, "".join(e["t"] for e in job.events if e["type"] == "text")
 
+    def search_says(self, *results):
+        """The answer's text when its web searches return these, one after the other."""
+        left = []
+        turns = []
+
+        def model(job, model, messages, tools=None):
+            text, calls = turns.pop(0)
+            job.emit("text", t=text)
+            return text, calls, {}
+        for name, fake in {"ollama_stream": model, "add_places": lambda *a: None, "web_search": lambda q: left.pop(0)}.items():
+            self.addCleanup(setattr, server, name, getattr(server, name))
+            setattr(server, name, fake)
+        out = []
+        for lang in ("en", "ja"):
+            left[:], turns[:] = results, [("", SEARCH)] * len(results) + [("It closes on 22 December.", [])]
+            job = server.Job()
+            server.run_job(job, "m", [{"role": "user", "content": "When?"}], None, lang)
+            out.append("".join(e["t"] for e in job.events if e["type"] == "text"))
+        return out
+
+    def test_the_answer_says_when_web_search_was_not_working(self):
+        en, ja = self.search_says(server.SEARCH_DOWN)
+        self.assertTrue(en.endswith(server.SEARCH_NOTE["en"]))
+        self.assertTrue(ja.endswith(server.SEARCH_NOTE["ja"]))
+
+    def test_one_search_that_worked_is_enough(self):
+        for results in (("A result",), (server.SEARCH_DOWN, "A result"), ("A result", server.SEARCH_DOWN)):
+            for answer in self.search_says(*results):
+                self.assertNotIn("Web search was not", answer)
+                self.assertNotIn("ウェブ検索", answer)
+
+    def test_engines_that_refuse_are_told_from_a_search_without_results(self):
+        reply = {}
+        self.addCleanup(setattr, server, "http_json", server.http_json)
+        server.http_json = lambda *a, **k: reply
+        self.assertTrue(server.web_search("x").startswith("No results"))
+        reply["unresponsive_engines"] = [["brave", "too many requests"]]
+        self.assertEqual(server.web_search("x"), server.SEARCH_DOWN)
+        reply["results"] = [{"title": "T", "url": "https://t.example", "content": "c"}]
+        self.assertIn("https://t.example", server.web_search("x"))
+
     def test_a_promise_to_check_without_a_tool_call_is_followed_up(self):
         seen, had_tools, answer = self.run_with([(PROMISE, []), ("", SEARCH), ("It closes on 22 December.", [])])
         self.assertEqual(had_tools, [True, True, True])

@@ -62,13 +62,14 @@ struct ChatView: View {
                 Menu {
                     Picker("Model", selection: $chat.model) {
                         Text("Qwen 3.8 27B").tag("qwen")
-                        Text("Gemma 4 26B").tag("gemma")
+                        Text("Muse Glimmer 1.5").tag("muse")
                     }
                 } label: {
-                    Text(chat.model == "gemma" ? "Gemma" : "Qwen").font(.subheadline.weight(.semibold))
+                    Text(chat.model == "muse" ? "Muse" : "Qwen").font(.subheadline.weight(.semibold))
                 }
             }
         }
+        .onAppear { if chat.model == "gemma" { chat.model = "muse" } }     // Muse took Gemma's place
         .onChange(of: chat.model) { _, m in UserDefaults.standard.set(m, forKey: "lastModel") }
         .sheet(item: Binding(get: { mapPlaces.map { PlaceList(places: $0) } }, set: { mapPlaces = $0?.places })) {
             PlacesMapView(places: $0.places)

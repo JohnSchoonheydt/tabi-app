@@ -119,7 +119,7 @@ final class Sync {
     /// Make the chat on the phone match the saved one. Messages are matched by id, so a photo already here stays.
     private func apply(_ doc: SavedChat, to c: Chat, context: ModelContext) {
         c.title = doc.title
-        if let model = doc.model { c.model = model }
+        if let model = doc.model { c.model = model == "gemma" ? "muse" : model }
         var old = Dictionary(c.messages.map { ($0.id.uuidString.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
         for (i, w) in (doc.messages ?? []).enumerated() {
             let m: Message
