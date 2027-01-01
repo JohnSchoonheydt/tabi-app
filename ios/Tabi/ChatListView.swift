@@ -89,12 +89,12 @@ struct ChatListView: View {
     private func newChat() -> Chat {
         // Reuse an empty chat rather than piling them up.
         if let empty = chats.first(where: { $0.messages.isEmpty }) {
+            empty.model = Chat.pickedModel
             path = [empty]
             return empty
         }
         let chat = Chat()
-        let last = UserDefaults.standard.string(forKey: "lastModel") ?? "qwen"
-        chat.model = last == "gemma" ? "muse" : last
+        chat.model = Chat.pickedModel
         context.insert(chat)
         try? context.save()
         path = [chat]

@@ -174,7 +174,7 @@ class Relay(Patched):
     def test_which_model_answers(self):
         got = {}
         self.patch(run_job=lambda job, model, history, *a: got.update({history[-1]["content"]: model}))
-        want = {"qwen": "qwen", "muse": "muse", "gemma": "muse", "x": "qwen", "": "qwen"}     # gemma: an app from before Muse
+        want = {"qwen": "qwen", "muse": "muse", "gemma": "muse", "x": "muse", "": "muse"}     # gemma: an app from before Muse
         for m in want:
             self.ask("POST", "/api/chat", {"model": m, "messages": [{"role": "user", "content": "I am " + m}]})
         end = time.time() + 5

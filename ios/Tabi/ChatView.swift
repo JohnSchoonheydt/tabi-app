@@ -60,9 +60,9 @@ struct ChatView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Picker("Model", selection: $chat.model) {
-                        Text("Qwen 3.8 27B").tag("qwen")
+                    Picker("Model", selection: Binding(get: { chat.model }, set: { chat.model = $0; Chat.pickedModel = $0 })) {
                         Text("Muse Glimmer 1.5").tag("muse")
+                        Text("Qwen 3.8 27B").tag("qwen")
                     }
                 } label: {
                     Text(chat.model == "muse" ? "Muse" : "Qwen").font(.subheadline.weight(.semibold))
@@ -70,7 +70,6 @@ struct ChatView: View {
             }
         }
         .onAppear { if chat.model == "gemma" { chat.model = "muse" } }     // Muse took Gemma's place
-        .onChange(of: chat.model) { _, m in UserDefaults.standard.set(m, forKey: "lastModel") }
         .sheet(item: Binding(get: { mapPlaces.map { PlaceList(places: $0) } }, set: { mapPlaces = $0?.places })) {
             PlacesMapView(places: $0.places)
         }

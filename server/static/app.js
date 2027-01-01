@@ -11,8 +11,11 @@ let name = localStorage.getItem('name') || '';                 // chats are save
 let meta = JSON.parse(localStorage.getItem('meta') || 'null') || {id: uuid(), title: '', updated: chat.length ? Date.now() : 0};   // the open chat
 chat.forEach(m => { if (!m.id) m.id = uuid(); });
 const known = m => m === 'gemma' ? 'muse' : m;     // Muse took Gemma's place; older chats and settings still say gemma
-$('model').value = known(localStorage.getItem('model')) || 'qwen';
-$('model').onchange = () => localStorage.setItem('model', $('model').value);
+// `model` is the open chat's, `pick` the one last chosen in the menu: a new chat starts with that, or with Muse.
+const useModel = m => { $('model').value = m; localStorage.setItem('model', m); };
+const newModel = () => localStorage.getItem('pick') || 'muse';
+useModel(chat.length ? known(localStorage.getItem('model')) || 'qwen' : newModel());      // qwen: the default until Jan 2027
+$('model').onchange = () => { useModel($('model').value); localStorage.setItem('pick', $('model').value); };
 
 const STATUS = {
   waiting: 'Thinking… / 考え中…（混んでいると少し時間がかかります）',
@@ -315,10 +318,10 @@ async function push() {
 }
 function show(doc) {
   chat = doc.messages; meta = {id: doc.id, title: doc.title, updated: doc.updated};
-  if (doc.model) { $('model').value = known(doc.model); localStorage.setItem('model', known(doc.model)); }
+  if (doc.model) useModel(known(doc.model));
   save(); render();
 }
-function fresh() { chat = []; meta = {id: uuid(), title: '', updated: 0}; save(); render(); }
+function fresh() { chat = []; useModel(newModel()); meta = {id: uuid(), title: '', updated: 0}; save(); render(); }
 // Bring the open chat in line with the server: take its copy if another device added to it, send ours if ours is newer.
 let syncing = null;
 function refresh() {
@@ -376,7 +379,7 @@ $('out').onclick = async () => {
   try { const r = await fetch('/logout', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}); if (!r.ok && r.status !== 401) throw 0; }
   catch (e) { return alert('Could not sign out. Check the connection and try again. / ログアウトできませんでした。'); }
   Object.values(videos).forEach(v => v.why || tellStop(v.id)); videos = {};
-  ['chat', 'job', 'meta', 'name', 'model', 'videos'].forEach(k => localStorage.removeItem(k));
+  ['chat', 'job', 'meta', 'name', 'model', 'pick', 'videos'].forEach(k => localStorage.removeItem(k));
   try { (await db).close(); indexedDB.deleteDatabase('notes'); } catch (e) {}
   location.reload();
 };

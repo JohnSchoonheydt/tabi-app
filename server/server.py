@@ -47,7 +47,8 @@ VIDEO_KEY = os.environ.get("VIDEO_KEY", "")
 VIDEO_ID = re.compile(r"^[0-9a-f]{32}$")
 VIDEO_MAX = 60_000_000    # bytes of one clip (usually 2 to 6 million)
 BUSY_EVERY = 3            # seconds between looks at what the GPU is doing while an answer waits
-MODELS = {"qwen": "qwen3.8:27b", "muse": "muse-glimmer-1.5:30b"}
+MODELS = {"muse": "muse-glimmer-1.5:30b", "qwen": "qwen3.8:27b"}
+DEFAULT_MODEL = "muse"
 OLD_MODELS = {"gemma": "muse"}      # what older apps and saved chats still ask for -> what answers now
 COOKIE = "s"
 COOKIE_DAYS = 90
@@ -2079,7 +2080,7 @@ def save_chat(name, chat):
         updated = int(time.time() * 1000)
     model = chat.get("model")
     doc = {"id": cid, "title": str(chat.get("title") or "")[:200], "updated": updated,
-           "model": model if isinstance(model, str) and (model in MODELS or model in OLD_MODELS) else "qwen", "messages": msgs[-MAX_MESSAGES:]}
+           "model": model if isinstance(model, str) and (model in MODELS or model in OLD_MODELS) else DEFAULT_MODEL, "messages": msgs[-MAX_MESSAGES:]}
     blob = json.dumps(doc, ensure_ascii=False).encode()
     with STORE_LOCK:
         if STORE and not name_dir(name) and store_bytes() + len(blob) > STORE_MAX:      # before a folder is made for a new name
@@ -2281,7 +2282,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {"error": "Wrong password."})
         if self.path == "/api/chat":
             model = data.get("model") if isinstance(data.get("model"), str) else ""
-            model = MODELS.get(OLD_MODELS.get(model, model), MODELS["qwen"])
+            model = MODELS.get(OLD_MODELS.get(model, model), MODELS[DEFAULT_MODEL])
             lang = "ja" if data.get("lang") == "ja" else "en"      # the phone's language: used when a photo comes alone
             tz = str(data.get("tz") or "")[:64]                    # the device's time zone (Europe/London), for "today"
             msgs = data.get("messages")

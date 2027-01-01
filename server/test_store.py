@@ -154,4 +154,4 @@ class Room(unittest.TestCase):
         for odd in (float("inf"), float("nan"), -5, 10 ** 400, "soon", [1]):
             self.assertIsNone(server.save_chat("john", chat(updated=odd, model=["qwen"])))
             got = server.load_chat("john", ID)
-            self.assertTrue(10 ** 12 < got["updated"] < 10 ** 14 and got["model"] == "qwen", odd)
+            self.assertTrue(10 ** 12 < got["updated"] < 10 ** 14 and got["model"] == server.DEFAULT_MODEL, odd)

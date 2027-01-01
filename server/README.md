@@ -7,7 +7,7 @@ A password-protected chat page for one person, answering from local models (Olla
 |---|---|
 | Site | Browser or app → (Cloudflare tunnel) → nginx → `server.py` on 127.0.0.1:8787 |
 | App | `server.py` (Python standard library only), systemd unit `jonori-chat.service` (files in `/srv/chat`; the env file and the model machine's address go in a drop-in) |
-| Models | Ollama (`OLLAMA_URL`): Qwen 3.8 27b and Muse Glimmer 1.5 30b. Ollama queues requests itself |
+| Models | Ollama (`OLLAMA_URL`): Muse Glimmer 1.5 30b (new chats start with it) and Qwen 3.8 27b. Ollama queues requests itself |
 | Context | One size for every request (`OLLAMA_NUM_CTX`, default 131072), the same as the Ollama server's `OLLAMA_CONTEXT_LENGTH`: Ollama reloads the model (3 s, and loses its cache of the chat) whenever the size changes |
 | Search | SearXNG in Docker (`../searxng/`, `SEARX_URL`), on a private address, port 8888 |
 | Flights | Google Flights by way of SerpApi (`SERPAPI_KEY`; free plan: 250 searches a month) |

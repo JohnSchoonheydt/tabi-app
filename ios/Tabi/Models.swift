@@ -14,6 +14,13 @@ final class Chat {
 
     init() {}
 
+    /// The model a new chat starts with: the one last chosen in the menu, or Muse. (Not the older key "lastModel",
+    /// which also held Qwen for people who never chose.)
+    static var pickedModel: String {
+        get { UserDefaults.standard.string(forKey: "pickedModel") ?? "muse" }
+        set { UserDefaults.standard.set(newValue, forKey: "pickedModel") }
+    }
+
     var sorted: [Message] { messages.sorted { $0.order < $1.order } }
 
     // For saving under a name (Sync.swift): the id as the server writes it, the time of the last change in
